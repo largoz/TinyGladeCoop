@@ -1,0 +1,71 @@
+# Hook points TinyGladeCoop needs in the game, named by demangled Rust path (the legacy
+# hash suffix and generic arguments are not part of the name).
+#
+# One source of truth: `tgcoop doctor` and `tgcoop analyze hooks` check a game build
+# against this list, and the in-game agent resolves its hooks from the same list.
+#
+# Fields:
+#   id           stable name used in code and logs
+#   symbol       demangled path; several symbols may share it (monomorphizations)
+#   called_from  optional: keep only candidates called directly by this function
+#   role         capture | apply | frame | steam
+#   required     the mod refuses to start on a build where a required hook is missing
+#   note         what it is for and where the evidence came from
+schema = 1
+
+[[hook]]
+id = "save.add_history_edit"
+symbol = "country_core::systems::save::save_game::add_history_edit_to_save_file"
+role = "capture"
+required = true
+note = "Runs once per committed history step and serializes the step (a MultiEdit) with serde_json for the autosave. Source lines save_game.rs:874-889 in the Linux build."
+
+[[hook]]
+id = "history.multiedit_serialize"
+symbol = "country_core::resources::history::_::<impl serde_core::ser::Serialize for country_core::resources::history::MultiEdit>::serialize"
+called_from = "country_core::systems::save::save_game::add_history_edit_to_save_file"
+role = "capture"
+required = true
+note = "The serde_json instantiation the autosave uses for one step: the game's own JSON form of an edit."
+
+[[hook]]
+id = "history.add"
+symbol = "country_core::resources::history::History::add"
+role = "apply"
+required = true
+note = "Appends a step to the edit chain (calls History::nuke_future_states first)."
+
+[[hook]]
+id = "history.process"
+symbol = "country_core::systems::history::history_process::history_process"
+role = "apply"
+required = true
+note = "Bevy system that turns history commands (undo, redo, replay) into replay commands."
+
+[[hook]]
+id = "history.finish_recording"
+symbol = "country_core::systems::history::history_recording::history_finish_recording"
+role = "capture"
+required = false
+note = "Bevy system that closes an input recording and commits the step."
+
+[[hook]]
+id = "save.parse_saved_game_data"
+symbol = "country_core::systems::save::load_game::parse_saved_game_data"
+role = "apply"
+required = false
+note = "The game's parser from history.json text to history data."
+
+[[hook]]
+id = "app.update"
+symbol = "bevy_app::app::App::update"
+role = "frame"
+required = true
+note = "Main-thread frame tick: the agent applies queued remote steps here."
+
+[[hook]]
+id = "ecs.schedule_run"
+symbol = "bevy_ecs::schedule::schedule::Schedule::run"
+role = "frame"
+required = false
+note = "Receives &mut Schedule and &mut World for every schedule the app runs."

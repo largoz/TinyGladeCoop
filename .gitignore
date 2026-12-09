@@ -1,0 +1,4 @@
+/target/
+# private, machine-specific state: never committed
+/local/
+*.log

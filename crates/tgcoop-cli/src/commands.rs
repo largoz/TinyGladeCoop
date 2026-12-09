@@ -1,0 +1,288 @@
+//! The commands. Each returns a [`Report`] (data + text) or a [`CliError`].
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use serde::Serialize;
+use tgcoop_core::analysis::{self, Analysis, HookResolution, HookStatus};
+use tgcoop_core::catalog::{self, BuildStatus};
+use tgcoop_core::game::{self, GameInstall, Identity, Platform};
+use tgcoop_core::steam::AppManifest;
+
+use crate::output::{CliError, Report, hex};
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Verdict {
+    /// Known, supported build; every required hook resolves.
+    Ready,
+    /// Known build whose hooks are still being mapped.
+    InAnalysis,
+    /// Not in the catalog, but every required hook resolves: may work, untested.
+    UnknownBuild,
+    /// A required hook is missing, or the build is marked broken.
+    Unsupported,
+    /// This platform's executables cannot be analyzed yet.
+    NotAnalyzable,
+}
+
+impl Verdict {
+    fn explain(&self) -> &'static str {
+        match self {
+            Verdict::Ready => "ready: this build is supported",
+            Verdict::InAnalysis => {
+                "in analysis: the hooks of this build are being mapped; co-op does not run on it yet"
+            }
+            Verdict::UnknownBuild => {
+                "unknown build: every required hook was found, but this build was never tested"
+            }
+            Verdict::Unsupported => "unsupported: the mod cannot hook this build",
+            Verdict::NotAnalyzable => "not analyzable yet: support for this platform's executable is in progress",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct InstallReport {
+    install: GameInstall,
+    identity: Identity,
+    hooks: Option<Vec<HookResolution>>,
+    hooks_error: Option<String>,
+    verdict: Verdict,
+}
+
+/// `tgcoop doctor`
+pub fn doctor(game_dir: Option<&Path>) -> Result<Report, CliError> {
+    let found: Vec<Result<GameInstall, game::GameError>> = match game_dir {
+        Some(dir) => vec![game::inspect(dir, manifest_next_to(dir))],
+        None => game::locate_via_steam(),
+    };
+    if found.is_empty() {
+        return Err(CliError::new(
+            "game-not-found",
+            "Tiny Glade was not found in any Steam library; pass --game-dir <folder>",
+        ));
+    }
+    let specs = catalog::hooks().map_err(|e| CliError::new("catalog", e.to_string()))?;
+
+    let mut reports = Vec::new();
+    let mut problems = Vec::new();
+    for item in found {
+        let install = match item {
+            Ok(install) => install,
+            Err(e) => {
+                problems.push(e.to_string());
+                continue;
+            }
+        };
+        let identity = game::identify(&install).map_err(|e| CliError::new("identify", e.to_string()))?;
+        let (hooks, hooks_error) = match install.platform {
+            Platform::LinuxX86_64 => match resolve_hooks(&install.exe, &specs) {
+                Ok(h) => (Some(h), None),
+                Err(e) => (None, Some(e)),
+            },
+            _ => (None, Some("analysis of this platform's executable is not implemented yet".into())),
+        };
+        let verdict = verdict(&identity, hooks.as_deref());
+        reports.push(InstallReport {
+            install,
+            identity,
+            hooks,
+            hooks_error,
+            verdict,
+        });
+    }
+    if reports.is_empty() {
+        return Err(CliError::new("game-not-found", problems.join("; ")));
+    }
+
+    let mut text = String::new();
+    let _ = writeln!(text, "Tiny Glade: {} install(s) found\n", reports.len());
+    for r in &reports {
+        render_install(&mut text, r);
+    }
+    for p in &problems {
+        let _ = writeln!(text, "  skipped: {p}");
+    }
+    let ready = reports.iter().any(|r| matches!(r.verdict, Verdict::Ready));
+    let mut report = Report::new(
+        "tgcoop.doctor.v1",
+        serde_json::json!({ "installs": reports, "skipped": problems }),
+        text,
+    );
+    report.failed_check = !ready;
+    Ok(report)
+}
+
+fn manifest_next_to(dir: &Path) -> Option<AppManifest> {
+    // <library>/steamapps/common/<installdir> -> <library>/steamapps/appmanifest_<id>.acf
+    let steamapps = dir.parent()?.parent()?;
+    let text = std::fs::read_to_string(steamapps.join(format!("appmanifest_{}.acf", game::APP_ID))).ok()?;
+    AppManifest::parse(&text).ok()
+}
+
+fn resolve_hooks(exe: &Path, specs: &[catalog::HookSpec]) -> Result<Vec<HookResolution>, String> {
+    let map = analysis::map_file(exe).map_err(|e| e.to_string())?;
+    let a = Analysis::new(&map).map_err(|e| e.to_string())?;
+    Ok(a.resolve_hooks(specs))
+}
+
+fn verdict(identity: &Identity, hooks: Option<&[HookResolution]>) -> Verdict {
+    let Some(hooks) = hooks else {
+        return Verdict::NotAnalyzable;
+    };
+    let required_ok = hooks.iter().filter(|h| h.required).all(HookResolution::is_resolved);
+    match (&identity.known, required_ok) {
+        (_, false) => Verdict::Unsupported,
+        (Some(k), true) => match k.status {
+            BuildStatus::Supported => Verdict::Ready,
+            BuildStatus::InAnalysis => Verdict::InAnalysis,
+            BuildStatus::Broken => Verdict::Unsupported,
+        },
+        (None, true) => Verdict::UnknownBuild,
+    }
+}
+
+fn render_install(text: &mut String, r: &InstallReport) {
+    let i = &r.identity;
+    let _ = writeln!(text, "  folder    {}", r.install.dir.display());
+    if let Some(m) = &r.install.steam {
+        let depots: Vec<String> = m.depots.iter().map(|(d, _)| d.to_string()).collect();
+        let _ = writeln!(
+            text,
+            "  steam     build {}, depot {}, {}",
+            m.build_id.map_or("?".into(), |b| b.to_string()),
+            depots.join("+"),
+            if m.is_fully_installed() { "fully installed" } else { "NOT fully installed" }
+        );
+    }
+    let exe_name = r.install.exe.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let _ = writeln!(
+        text,
+        "  exe       {exe_name} ({}, {:.1} MB)",
+        i.platform.as_str(),
+        i.exe_size as f64 / 1e6
+    );
+    let _ = writeln!(text, "  sha256    {}", i.exe_sha256);
+    match &i.known {
+        Some(k) => {
+            let _ = writeln!(text, "  catalog   known build: {} (checked {})", k.status.as_str(), k.checked);
+        }
+        None => {
+            let _ = writeln!(text, "  catalog   not a known build");
+        }
+    }
+    for w in &i.warnings {
+        let _ = writeln!(text, "  warning   {w}");
+    }
+    match (&r.hooks, &r.hooks_error) {
+        (Some(hooks), _) => {
+            let resolved = hooks.iter().filter(|h| h.is_resolved()).count();
+            let req: Vec<_> = hooks.iter().filter(|h| h.required).collect();
+            let req_ok = req.iter().filter(|h| h.is_resolved()).count();
+            let _ = writeln!(
+                text,
+                "  hooks     {resolved} of {} resolved, required {req_ok} of {}",
+                hooks.len(),
+                req.len()
+            );
+            for h in hooks.iter().filter(|h| !h.is_resolved()) {
+                let _ = writeln!(text, "            not resolved: {} ({})", h.id, status_reason(&h.status));
+            }
+        }
+        (None, Some(e)) => {
+            let _ = writeln!(text, "  hooks     not checked: {e}");
+        }
+        (None, None) => {}
+    }
+    let _ = writeln!(text, "  verdict   {}\n", r.verdict.explain());
+}
+
+fn status_reason(status: &HookStatus) -> String {
+    match status {
+        HookStatus::Resolved { addr, .. } => hex(*addr),
+        HookStatus::Missing { reason } => reason.clone(),
+        HookStatus::Ambiguous { candidates, reason } => format!("{reason}: {} candidates", candidates.len()),
+    }
+}
+
+fn map(exe: &Path) -> Result<analysis::Mmap, CliError> {
+    analysis::map_file(exe).map_err(|e| CliError::new("open", e.to_string()))
+}
+
+fn open(map: &analysis::Mmap) -> Result<Analysis<'_>, CliError> {
+    Analysis::new(map).map_err(|e| CliError::new("analysis", e.to_string()))
+}
+
+/// `tgcoop analyze hooks <exe>`
+pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
+    let specs = catalog::hooks().map_err(|e| CliError::new("catalog", e.to_string()))?;
+    let map = map(exe)?;
+    let a = open(&map)?;
+    let hooks = a.resolve_hooks(&specs);
+    let mut text = String::new();
+    for h in &hooks {
+        let mark = if h.is_resolved() { "ok " } else if h.required { "MISSING" } else { "missing" };
+        let _ = writeln!(text, "{mark:8} {:32} {}", h.id, status_reason(&h.status));
+    }
+    let required_missing = hooks.iter().filter(|h| h.required && !h.is_resolved()).count();
+    let _ = writeln!(
+        text,
+        "\n{} of {} hooks resolved; {required_missing} required missing ({} symbols indexed)",
+        hooks.iter().filter(|h| h.is_resolved()).count(),
+        hooks.len(),
+        a.symbol_count()
+    );
+    let mut report = Report::new(
+        "tgcoop.analyze.hooks.v1",
+        serde_json::json!({ "exe": exe, "symbols": a.symbol_count(), "hooks": hooks }),
+        text,
+    );
+    report.failed_check = required_missing > 0;
+    Ok(report)
+}
+
+/// `tgcoop analyze symbols <exe> <pattern>`
+pub fn analyze_symbols(exe: &Path, pattern: &str, limit: usize) -> Result<Report, CliError> {
+    let map = map(exe)?;
+    let a = open(&map)?;
+    let hits = a.search(pattern);
+    let total = hits.len();
+    let shown: Vec<_> = hits.into_iter().take(limit).collect();
+    let mut text = String::new();
+    for s in &shown {
+        let _ = writeln!(text, "{:>12} {:>8}  {}", hex(s.addr), s.size, s.name);
+    }
+    let _ = writeln!(text, "\n{} shown of {total} matching", shown.len());
+    Ok(Report::new(
+        "tgcoop.analyze.symbols.v1",
+        serde_json::json!({ "pattern": pattern, "total": total, "symbols": shown }),
+        text,
+    ))
+}
+
+/// `tgcoop analyze calls <exe> <function>`
+pub fn analyze_calls(exe: &Path, function: &str, index: usize) -> Result<Report, CliError> {
+    let map = map(exe)?;
+    let a = open(&map)?;
+    let syms = a.lookup(function);
+    let Some(sym) = syms.get(index) else {
+        return Err(CliError::new(
+            "not-found",
+            format!("`{function}` has {} symbol(s); index {index} does not exist", syms.len()),
+        ));
+    };
+    let calls = a.calls(sym);
+    let mut text = String::new();
+    let _ = writeln!(text, "{} at {} ({} bytes), {} candidates with this name", sym.name, hex(sym.addr), sym.size, syms.len());
+    for c in &calls {
+        let target = c.target.map(hex).unwrap_or_else(|| "?".into());
+        let name = c.target_name.as_deref().unwrap_or("");
+        let _ = writeln!(text, "  {:>10}  {:9} {:>10}  {name}", hex(c.at), format!("{:?}", c.kind), target);
+    }
+    Ok(Report::new(
+        "tgcoop.analyze.calls.v1",
+        serde_json::json!({ "function": sym, "candidates": syms.len(), "calls": calls }),
+        text,
+    ))
+}

@@ -1,0 +1,26 @@
+# Game builds TinyGladeCoop knows, one entry per platform build.
+#
+# A build is identified by the SHA-256 of its main executable; the Steam build id is a
+# second key (one Steam build id covers every platform's depot).
+#
+# status:
+#   in-analysis   hooks are being mapped; the mod does not run on it yet
+#   supported     every required hook resolves and the test suite passed on it
+#   broken        known not to work (say why in `note`)
+# symbols: how hook addresses are found on this build
+#   symtab        the executable's own ELF symbol table
+#   pdb           a PDB shipped with the game
+#   signatures    byte signatures matched by `tgcoop analyze`
+schema = 1
+
+[[build]]
+steam_build_id = 25804425
+platform = "linux-x86_64"
+depot = 2198152
+exe = "tiny-glade"
+exe_sha256 = "0ef51f298479285488411f31110fdd7c66fa4c3804443726f7faad528df6baf5"
+rustc = "1.95.0 (59807616e1fa2540724bfbac14d7976d7e4a3860), LLVM 22.1.2"
+symbols = "symtab"
+status = "in-analysis"
+checked = "2026-12-10"
+note = "Ships .symtab and line-tables-only DWARF (names and inlining, no types)."

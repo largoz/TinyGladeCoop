@@ -1,0 +1,7 @@
+# The in-game agent must be built by the same compiler as the game, so that the layouts of
+# std types it shares with the game (Vec, String, Box) are the same. Tiny Glade build
+# 25804425 was built with rustc 1.95.0 (59807616e1fa2540724bfbac14d7976d7e4a3860), per its
+# build-info/toolchain-info.json. Change this only together with data/builds.toml.
+[toolchain]
+channel = "1.95.0"
+components = ["rust-src", "clippy", "rustfmt"]
