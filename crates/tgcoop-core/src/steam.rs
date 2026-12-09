@@ -100,6 +100,23 @@ pub fn libraries(root: &Path) -> Vec<PathBuf> {
     dedup_existing(libs)
 }
 
+/// SteamID64 of the account Steam logged in last (`config/loginusers.vdf`, `MostRecent`),
+/// else the first account listed there.
+pub fn active_user_id(root: &Path) -> Option<u64> {
+    let text = fs::read_to_string(root.join("config").join("loginusers.vdf")).ok()?;
+    parse_active_user_id(&text)
+}
+
+fn parse_active_user_id(text: &str) -> Option<u64> {
+    let doc = vdf::parse(text).ok()?;
+    let users = doc.get("users")?.entries();
+    let pick = users
+        .iter()
+        .find(|(_, u)| u.str_at("MostRecent") == Some("1"))
+        .or_else(|| users.first())?;
+    pick.0.parse().ok()
+}
+
 /// Every installation of `app_id` across all Steam roots and their libraries.
 pub fn find_app(app_id: u32) -> Vec<FoundApp> {
     let mut found = Vec::new();
@@ -248,6 +265,18 @@ mod tests {
         assert_eq!(m.build_id, Some(25804425));
         assert!(m.is_fully_installed());
         assert_eq!(m.depots, vec![(2198152, "920017670821835985".to_owned())]);
+    }
+
+    #[test]
+    fn active_user_is_the_most_recent_login() {
+        let text = r#""users" {
+            "76561190000000001" { "AccountName" "a" "MostRecent" "0" }
+            "76561190000000002" { "AccountName" "b" "MostRecent" "1" }
+        }"#;
+        assert_eq!(parse_active_user_id(text), Some(76561190000000002));
+        let none_recent = r#""users" { "76561190000000003" { "MostRecent" "0" } }"#;
+        assert_eq!(parse_active_user_id(none_recent), Some(76561190000000003), "falls back to the first");
+        assert_eq!(parse_active_user_id(r#""users" { }"#), None);
     }
 
     #[test]

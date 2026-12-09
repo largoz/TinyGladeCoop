@@ -9,7 +9,98 @@ use tgcoop_core::catalog::{self, BuildStatus};
 use tgcoop_core::game::{self, GameInstall, Identity, Platform};
 use tgcoop_core::steam::AppManifest;
 
+use crate::launch::{self, LaunchOptions};
 use crate::output::{CliError, Report, hex};
+use crate::testbed;
+
+/// `tgcoop testbed create <name>`
+pub fn testbed_create(root: Option<&Path>, name: &str, game_dir: Option<&Path>) -> Result<Report, CliError> {
+    let root = testbed::root(root)?;
+    let source = match game_dir {
+        Some(d) => d.to_path_buf(),
+        None => game::locate_via_steam()
+            .into_iter()
+            .flatten()
+            .next()
+            .map(|i| i.dir)
+            .ok_or_else(|| CliError::new("game-not-found", "Tiny Glade not found; pass --game-dir"))?,
+    };
+    let tb = testbed::create(&root, name, &source)?;
+    let dir = testbed::dir_of(&root, name)?;
+    let text = format!(
+        "testbed `{name}` created at {}\n  {} files ({}) from {}\n",
+        dir.display(),
+        tb.files,
+        tb.mode,
+        source.display()
+    );
+    Ok(Report::new("tgcoop.testbed.create.v1", serde_json::json!({ "dir": dir, "testbed": tb }), text))
+}
+
+/// `tgcoop testbed list`
+pub fn testbed_list(root: Option<&Path>) -> Result<Report, CliError> {
+    let root = testbed::root(root)?;
+    let all = testbed::list(&root);
+    let mut text = format!("{} testbed(s) in {}\n", all.len(), root.display());
+    let mut rows = Vec::new();
+    for (dir, tb) in &all {
+        let pid = testbed::read_pid(dir).filter(|p| testbed::process_alive(*p));
+        let _ = writeln!(
+            text,
+            "  {:16} {}  {}",
+            tb.name,
+            pid.map_or("stopped".to_string(), |p| format!("running (pid {p})")),
+            dir.display()
+        );
+        rows.push(serde_json::json!({ "dir": dir, "testbed": tb, "running_pid": pid }));
+    }
+    Ok(Report::new("tgcoop.testbed.list.v1", serde_json::json!({ "root": root, "testbeds": rows }), text))
+}
+
+/// `tgcoop testbed remove <name>`
+pub fn testbed_remove(root: Option<&Path>, name: &str) -> Result<Report, CliError> {
+    let root = testbed::root(root)?;
+    let dir = testbed::remove(&root, name)?;
+    Ok(Report::new(
+        "tgcoop.testbed.remove.v1",
+        serde_json::json!({ "removed": dir }),
+        format!("removed {}\n", dir.display()),
+    ))
+}
+
+/// `tgcoop launch --testbed <name>`
+pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Result<Report, CliError> {
+    let root = testbed::root(root)?;
+    let dir = testbed::dir_of(&root, name)?;
+    let l = launch::launch(&dir, opts)?;
+    let mut text = format!("started `{name}`: pid {}\n", l.pid);
+    match &l.agent {
+        Some(a) => {
+            let _ = writeln!(text, "  agent    {}", a.display());
+        }
+        None => {
+            let _ = writeln!(text, "  agent    none");
+        }
+    }
+    let _ = writeln!(text, "  log      {}", l.log.display());
+    let _ = writeln!(text, "  capture  {}", l.capture.display());
+    if let Some(code) = l.exit_code {
+        let _ = writeln!(text, "  exited   code {code}");
+    }
+    Ok(Report::new("tgcoop.launch.v1", l, text))
+}
+
+/// `tgcoop stop --testbed <name>`
+pub fn stop(root: Option<&Path>, name: &str) -> Result<Report, CliError> {
+    let root = testbed::root(root)?;
+    let dir = testbed::dir_of(&root, name)?;
+    let pid = launch::stop(&dir)?;
+    Ok(Report::new(
+        "tgcoop.stop.v1",
+        serde_json::json!({ "stopped_pid": pid }),
+        format!("sent SIGTERM to pid {pid}\n"),
+    ))
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]

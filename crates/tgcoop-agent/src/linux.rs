@@ -1,0 +1,76 @@
+//! Linux adapter: the agent is loaded with `LD_PRELOAD`; a constructor in `.init_array`
+//! runs before the game's `main`.
+
+use std::ffi::c_void;
+use std::path::PathBuf;
+
+use crate::log;
+
+/// File name of the game's executable; the agent stays inert in any other process.
+const GAME_EXE_NAME: &str = "tiny-glade";
+/// Set by `tgcoop launch` for testbeds: the HOME the game must run with.
+const TESTBED_HOME_ENV: &str = "TGCOOP_TESTBED_HOME";
+/// Exit code when the testbed guard stops the game (EX_SOFTWARE).
+const EXIT_ISOLATION: i32 = 70;
+
+#[used]
+#[unsafe(link_section = ".init_array")]
+static TGCOOP_INIT: extern "C" fn() = init;
+
+extern "C" fn init() {
+    let outcome = std::panic::catch_unwind(|| {
+        let exe = match std::fs::read_link("/proc/self/exe") {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        if exe.file_name().and_then(|n| n.to_str()) != Some(GAME_EXE_NAME) {
+            return; // LD_PRELOAD is inherited by every child; only the game matters
+        }
+        let args: Vec<String> = std::env::args().collect();
+        log::line(&format!(
+            "agent loaded: version {}, exe {}, args {args:?}",
+            tgcoop_core::VERSION,
+            exe.display()
+        ));
+        // Testbed guard: a testbed's game must run with the testbed's HOME, or it would
+        // read and save the owner's real glades. Checked before the game's main runs.
+        if let Some(expected) = std::env::var_os(TESTBED_HOME_ENV)
+            && std::env::var_os("HOME").as_ref() != Some(&expected)
+        {
+            log::line("refusing to run: HOME is not the testbed's home (TGCOOP_TESTBED_HOME)");
+            // SAFETY: ends the process before the game's code has run; nothing to unwind.
+            unsafe { libc::_exit(EXIT_ISOLATION) };
+        }
+        match main_program_bias() {
+            Some(bias) => {
+                if let Err(e) = crate::start(&exe, bias) {
+                    log::line(&format!("agent not started: {e}"));
+                }
+            }
+            None => log::line("agent not started: load bias of the executable not found"),
+        }
+    });
+    if outcome.is_err() {
+        log::line("agent not started: panic during start-up");
+    }
+}
+
+/// Load bias of the main program: the first object `dl_iterate_phdr` reports.
+fn main_program_bias() -> Option<usize> {
+    unsafe extern "C" fn first(info: *mut libc::dl_phdr_info, _size: libc::size_t, data: *mut c_void) -> libc::c_int {
+        // SAFETY: dl_iterate_phdr passes a valid info; data is our &mut Option<usize>.
+        unsafe {
+            *(data as *mut Option<usize>) = Some((*info).dlpi_addr as usize);
+        }
+        1 // stop after the first entry: the main program
+    }
+    let mut bias: Option<usize> = None;
+    // SAFETY: the callback only writes through `data`, which outlives the call.
+    unsafe { libc::dl_iterate_phdr(Some(first), &mut bias as *mut _ as *mut c_void) };
+    bias
+}
+
+#[allow(dead_code)]
+fn exe_path() -> Option<PathBuf> {
+    std::fs::read_link("/proc/self/exe").ok()
+}

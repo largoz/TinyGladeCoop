@@ -4,7 +4,9 @@
 //! [`output`]). Exit codes: 0 success, 1 error, 2 the command ran and its check failed.
 
 mod commands;
+mod launch;
 mod output;
+mod testbed;
 
 use std::path::PathBuf;
 
@@ -39,6 +41,70 @@ enum Command {
     /// Analyze a game executable (used to support new game builds)
     #[command(subcommand)]
     Analyze(AnalyzeCommand),
+    /// Isolated copies of the game for development and tests
+    #[command(subcommand)]
+    Testbed(TestbedCommand),
+    /// Start a testbed's game with the agent loaded
+    Launch {
+        /// Testbed name
+        #[arg(long)]
+        testbed: String,
+        /// Testbed root folder (default: $TGCOOP_TESTBED_ROOT, else the user data folder)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Agent library (default: $TGCOOP_AGENT, else next to tgcoop)
+        #[arg(long)]
+        agent: Option<PathBuf>,
+        /// Start the game without the agent (to compare against vanilla behaviour)
+        #[arg(long)]
+        no_agent: bool,
+        /// Wait for the game to exit and report its exit code
+        #[arg(long)]
+        wait: bool,
+        /// Extra environment for the game, KEY=VALUE (repeatable)
+        #[arg(long = "env", value_parser = parse_env)]
+        env: Vec<(String, String)>,
+        /// Arguments passed to the game
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Stop the game a testbed started
+    Stop {
+        #[arg(long)]
+        testbed: String,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TestbedCommand {
+    /// Make a testbed: a linked copy of the game with its own data folder
+    Create {
+        name: String,
+        /// Game folder to copy (default: the install Steam knows)
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// List testbeds
+    List {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Delete a testbed (refused while its game runs)
+    Remove {
+        name: String,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+}
+
+fn parse_env(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("`{s}` is not KEY=VALUE"))
 }
 
 #[derive(Subcommand)]
@@ -83,6 +149,40 @@ fn main() {
             "tgcoop.analyze.calls.v1",
             commands::analyze_calls(&exe, &function, index),
         ),
+        Command::Testbed(TestbedCommand::Create { name, game_dir, root }) => (
+            "tgcoop.testbed.create.v1",
+            commands::testbed_create(root.as_deref(), &name, game_dir.as_deref()),
+        ),
+        Command::Testbed(TestbedCommand::List { root }) => {
+            ("tgcoop.testbed.list.v1", commands::testbed_list(root.as_deref()))
+        }
+        Command::Testbed(TestbedCommand::Remove { name, root }) => (
+            "tgcoop.testbed.remove.v1",
+            commands::testbed_remove(root.as_deref(), &name),
+        ),
+        Command::Launch {
+            testbed,
+            root,
+            agent,
+            no_agent,
+            wait,
+            env,
+            args,
+        } => (
+            "tgcoop.launch.v1",
+            commands::launch(
+                root.as_deref(),
+                &testbed,
+                launch::LaunchOptions {
+                    agent: agent.as_deref(),
+                    no_agent,
+                    wait,
+                    extra_env: env,
+                    args,
+                },
+            ),
+        ),
+        Command::Stop { testbed, root } => ("tgcoop.stop.v1", commands::stop(root.as_deref(), &testbed)),
     };
     std::process::exit(output::emit(cli.json, schema, outcome));
 }

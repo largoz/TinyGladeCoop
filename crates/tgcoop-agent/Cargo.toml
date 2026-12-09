@@ -1,0 +1,19 @@
+[package]
+name = "tgcoop-agent"
+description = "The part of TinyGladeCoop that runs inside the game process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tgcoop_agent"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tgcoop-core.workspace = true
+tgcoop-hook = { path = "../tgcoop-hook" }
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

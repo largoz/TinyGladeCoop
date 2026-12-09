@@ -7,8 +7,9 @@ Windows.
 Unofficial fan project. Not affiliated with or endorsed by Pounce Light. No game files are
 included or changed: the mod is a small library loaded into the game at launch.
 
-> **Status: early development. Nothing is playable yet.** The command line can find the
-> game, identify its build and locate every function the mod needs in the Linux build.
+> **Status: early development. Nothing is playable yet.** On Linux the agent runs inside
+> the game and captures every edit a player commits; replaying remote edits and the
+> network are next.
 > See [Status](#status).
 
 ## How it works
@@ -33,8 +34,10 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Part | State |
 |---|---|
 | `tgcoop doctor`, `tgcoop analyze` | Work on the Linux build 25804425 |
+| `tgcoop testbed`, `launch`, `stop` | Work on Linux: isolated copies with their own HOME, guarded against touching real saves |
 | Linux: hook points located | 8 of 8 (`tgcoop analyze hooks`) |
-| Capturing local edits | Not started |
+| Linux: agent loaded into the game | Works: hooks installed before `main`, main loop runs through the frame hook |
+| Capturing local edits | Works on Linux: each committed step copied as the game's own JSON (checked against the intro build) |
 | Replaying remote edits | Not started |
 | Networking (Steam, direct IP) | Not started |
 | Windows build | Not started (needs the Windows executable analyzed) |
@@ -47,6 +50,9 @@ tgcoop doctor [--game-dir <folder>]          find the game, identify the build, 
 tgcoop analyze hooks <exe>                   resolve every hook point of data/hooks.toml
 tgcoop analyze symbols <exe> <text>          search the executable's symbols
 tgcoop analyze calls <exe> <function>        list the calls a function makes
+tgcoop testbed create|list|remove <name>     isolated copies of the game for tests
+tgcoop launch --testbed <name> [--wait]      start a testbed's game with the agent
+tgcoop stop --testbed <name>                 stop it
 ```
 
 Every command takes `--json` and then prints one envelope:
@@ -55,8 +61,7 @@ Every command takes `--json` and then prints one envelope:
 1 error, 2 the command ran and its check failed (for example, a build that cannot be
 hooked yet).
 
-Planned: `testbed` (isolated copies of the game for tests), `launch`, `host`, `join`,
-`invite`, `status`, `leave`, `install`/`uninstall`.
+Planned: `host`, `join`, `invite`, `status`, `leave`, `install`/`uninstall`, `bot`.
 
 ## Building
 
@@ -75,6 +80,8 @@ cargo build --release      # target/release/tgcoop
 |---|---|
 | `crates/tgcoop-core` | Platform-neutral core: Steam discovery, build identity, catalog, binary analysis |
 | `crates/tgcoop-cli` | The `tgcoop` command |
+| `crates/tgcoop-agent` | The library loaded into the game (capture, frame tick) |
+| `crates/tgcoop-hook` | x86-64 inline hooks with relocated trampolines (Linux, Windows) |
 | `data/hooks.toml` | Every function the mod hooks, by name, with the evidence for each |
 | `data/builds.toml` | Game builds the mod knows, keyed by the executable's SHA-256 |
 | `docs/DESIGN.md` | Architecture, decisions and reverse-engineering notes |
