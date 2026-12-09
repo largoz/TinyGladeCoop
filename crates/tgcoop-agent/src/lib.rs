@@ -21,6 +21,7 @@ pub mod control;
 pub mod frame;
 pub mod history;
 pub mod log;
+pub mod net;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -89,6 +90,7 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
     else {
         return Err(format!("load.history_from_value: unexpected arguments {:?}", site.args));
     };
+    let build_id = a.build_id().unwrap_or_default();
     apply::set_fns(apply::GameFns {
         history_from_value: bias + site.target as usize,
         name: bias + name as usize,
@@ -118,5 +120,6 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
     control::start();
+    net::start(build_id);
     Ok(())
 }

@@ -62,6 +62,15 @@ enum Command {
         /// Wait for the game to exit and report its exit code
         #[arg(long)]
         wait: bool,
+        /// Host a session on this TCP port (direct IP: LAN, VPN or an open port)
+        #[arg(long, conflicts_with = "join")]
+        host: Option<u16>,
+        /// Join the session at host:port
+        #[arg(long)]
+        join: Option<String>,
+        /// Player name shown to the others
+        #[arg(long)]
+        name: Option<String>,
         /// Extra environment for the game, KEY=VALUE (repeatable)
         #[arg(long = "env", value_parser = parse_env)]
         env: Vec<(String, String)>,
@@ -100,6 +109,9 @@ enum AgentAction {
         /// File with the step's JSON, or a captured.jsonl line ({"step": ...})
         #[arg(long)]
         file: PathBuf,
+        /// Treat it as the local player's stroke: also send it to the session
+        #[arg(long)]
+        as_local: bool,
     },
 }
 
@@ -202,9 +214,22 @@ fn main() {
             agent,
             no_agent,
             wait,
-            env,
+            host,
+            join,
+            name,
+            mut env,
             args,
-        } => (
+        } => {
+            if let Some(port) = host {
+                env.push(("TGCOOP_NET".into(), format!("host:{port}")));
+            }
+            if let Some(addr) = join {
+                env.push(("TGCOOP_NET".into(), format!("join:{addr}")));
+            }
+            if let Some(n) = name {
+                env.push(("TGCOOP_NAME".into(), n));
+            }
+            (
             "tgcoop.launch.v1",
             commands::launch(
                 root.as_deref(),
@@ -217,16 +242,17 @@ fn main() {
                     args,
                 },
             ),
-        ),
+        )
+        }
         Command::Stop { testbed, root } => ("tgcoop.stop.v1", commands::stop(root.as_deref(), &testbed)),
         Command::Agent { testbed, root, action } => {
-            let (cmd, file) = match action {
-                AgentAction::Status => ("status", None),
-                AgentAction::Undo => ("undo", None),
-                AgentAction::Redo => ("redo", None),
-                AgentAction::Apply { file } => ("apply", Some(file)),
+            let (cmd, file, as_local) = match action {
+                AgentAction::Status => ("status", None, false),
+                AgentAction::Undo => ("undo", None, false),
+                AgentAction::Redo => ("redo", None, false),
+                AgentAction::Apply { file, as_local } => ("apply", Some(file), as_local),
             };
-            ("tgcoop.agent.v1", commands::agent(root.as_deref(), &testbed, cmd, file.as_deref()))
+            ("tgcoop.agent.v1", commands::agent(root.as_deref(), &testbed, cmd, file.as_deref(), as_local))
         }
     };
     std::process::exit(output::emit(cli.json, schema, outcome));

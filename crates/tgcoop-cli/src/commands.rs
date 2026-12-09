@@ -91,7 +91,7 @@ pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Resul
 }
 
 /// `tgcoop agent --testbed <name> <action>`
-pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>) -> Result<Report, CliError> {
+pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>, as_local: bool) -> Result<Report, CliError> {
     let root = testbed::root(root)?;
     let dir = testbed::dir_of(&root, name)?;
     let step = match file {
@@ -104,7 +104,7 @@ pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>) ->
         }
         None => None,
     };
-    let data = crate::agent::command(&dir, cmd, step)?;
+    let data = crate::agent::command(&dir, cmd, step, as_local)?;
     let text = format!("{}\n", serde_json::to_string_pretty(&data).unwrap_or_default());
     Ok(Report::new("tgcoop.agent.v1", data, text))
 }

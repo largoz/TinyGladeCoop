@@ -238,6 +238,15 @@ pub(crate) unsafe fn apply_step(history: *mut u8, pending: *mut u8, json: &[u8])
     }
 }
 
+/// Drops the redo future with the game's own `nuke_future_states` (after a rollback, so
+/// a rolled-back step can never be redone).
+pub(crate) unsafe fn cut_future(history: *mut u8) {
+    let Some(f) = *FNS.lock().unwrap() else { return };
+    // SAFETY: the game's function on the game's History, on the main thread.
+    let nuke: extern "C" fn(*mut u8) = unsafe { std::mem::transmute(f.nuke_future_states) };
+    nuke(history);
+}
+
 /// Hash of the canonical form (sorted keys, game_json formatting) of a step.
 pub fn canonical_hash(v: &gj::Value) -> u64 {
     use std::hash::{Hash, Hasher};

@@ -8,6 +8,8 @@
 pub mod analysis;
 pub mod catalog;
 pub mod game;
+pub mod proto;
+pub mod session;
 pub mod steam;
 pub mod vdf;
 

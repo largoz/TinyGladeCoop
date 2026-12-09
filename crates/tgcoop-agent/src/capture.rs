@@ -115,6 +115,9 @@ fn on_step(json: &[u8]) {
         line.extend_from_slice(b"}\n");
         let _ = f.write_all(&line);
     }
+    if valid {
+        crate::net::local_step(json);
+    }
 }
 
 pub fn captured() -> u64 {

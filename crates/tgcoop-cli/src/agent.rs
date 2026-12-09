@@ -45,8 +45,8 @@ pub fn request(dir: &Path, mut body: Value) -> Result<Value, CliError> {
     }
 }
 
-pub fn command(dir: &Path, cmd: &str, step: Option<Value>) -> Result<Value, CliError> {
-    let mut body = json!({ "cmd": cmd });
+pub fn command(dir: &Path, cmd: &str, step: Option<Value>, as_local: bool) -> Result<Value, CliError> {
+    let mut body = json!({ "cmd": cmd, "as_local": as_local });
     if let Some(s) = step {
         body["step"] = s;
     }

@@ -190,6 +190,12 @@ impl<'data> Analysis<'data> {
         self.syms.len()
     }
 
+    /// The executable's build id (ELF `.note.gnu.build-id`), lowercase hex.
+    pub fn build_id(&self) -> Option<String> {
+        let id = self.file.build_id().ok().flatten()?;
+        Some(id.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
     /// Symbols with exactly this demangled name, one per distinct address.
     pub fn lookup(&self, name: &str) -> Vec<&Sym> {
         let mut seen = HashSet::new();

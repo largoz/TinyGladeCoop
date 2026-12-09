@@ -1,0 +1,149 @@
+//! The wire protocol between players' agents. Versioned: a peer with another
+//! [`PROTOCOL`] is refused in the handshake rather than half understood.
+//!
+//! Transport-neutral: messages are serialized to one JSON line each, whatever carries
+//! them (TCP now; Steam networking later). Steps travel as the game's own JSON.
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+/// Bumped on any incompatible change to [`Msg`].
+pub const PROTOCOL: u32 = 1;
+
+/// A player in a session; the host is always 0.
+pub type PlayerId = u32;
+
+/// Commands that are synchronized like steps (they change the shared history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HistoryAction {
+    Undo,
+    Redo,
+}
+
+/// One entry of the host's order: a step or a history command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")] // externally tagged: RawValue cannot pass through serde's buffered (internally tagged) form
+pub enum Entry {
+    /// A step, as the game's JSON for one `MultiEdit`.
+    Step { step: Box<RawValue> },
+    Action { action: HistoryAction },
+}
+
+/// Steps compare by their exact JSON text.
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Entry::Step { step: a }, Entry::Step { step: b }) => a.get() == b.get(),
+            (Entry::Action { action: a }, Entry::Action { action: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")] // externally tagged, see Entry
+pub enum Msg {
+    /// Client → host, first message.
+    Hello {
+        protocol: u32,
+        agent: String,
+        /// Identity of the game build (executable SHA-256 or ELF build id).
+        build: String,
+        name: String,
+    },
+    /// Host → client: accepted. `next_seq` is the sequence number the next ordered entry
+    /// will carry.
+    Welcome { player: PlayerId, next_seq: u64 },
+    /// Host → client: refused, with the reason; the host closes the connection.
+    Reject { reason: String },
+    /// Client → host: an entry the client's player made, numbered by the client.
+    /// `based_on`: how many entries the client expects the host to have ordered before
+    /// this one (all it has seen plus its own proposals in flight).
+    Propose { local_seq: u64, based_on: u64, entry: Entry },
+    /// Host → client: that proposal (and any later one, until `RolledBack`) is refused.
+    Rejected { local_seq: u64 },
+    /// Client → host: every proposal up to `through` was rolled back in the client's game.
+    RolledBack { through: u64 },
+    /// Host → everyone: the next entry in the session's order.
+    Ordered {
+        seq: u64,
+        origin: PlayerId,
+        /// The origin's `local_seq` of this entry (lets the origin recognize its own).
+        origin_seq: u64,
+        entry: Entry,
+    },
+    Ping,
+    Pong,
+}
+
+impl Msg {
+    pub fn to_line(&self) -> String {
+        let mut s = serde_json::to_string(self).expect("Msg serializes");
+        s.push('\n');
+        s
+    }
+
+    pub fn from_line(line: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(line.trim_end())
+    }
+}
+
+/// Checks a client's hello against the host's identity.
+pub fn check_hello(protocol: u32, build: &str, host_build: &str) -> Result<(), String> {
+    if protocol != PROTOCOL {
+        return Err(format!("protocol {protocol}, host speaks {PROTOCOL}: update TinyGladeCoop"));
+    }
+    if build != host_build {
+        return Err("different game build than the host: update Tiny Glade on both sides".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(json: &str) -> Entry {
+        Entry::Step {
+            step: RawValue::from_string(json.to_owned()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn messages_round_trip_through_one_line() {
+        let msgs = [
+            Msg::Hello { protocol: PROTOCOL, agent: "0.1.0".into(), build: "abc".into(), name: "b".into() },
+            Msg::Welcome { player: 1, next_seq: 7 },
+            Msg::Reject { reason: "no".into() },
+            Msg::Propose { local_seq: 3, based_on: 5, entry: step(r#"{"edits":[{"Tree":{"Place":{"index":1}}}]}"#) },
+            Msg::Rejected { local_seq: 3 },
+            Msg::RolledBack { through: 3 },
+            Msg::Ordered { seq: 8, origin: 1, origin_seq: 3, entry: Entry::Action { action: HistoryAction::Undo } },
+            Msg::Ping,
+        ];
+        for m in msgs {
+            let line = m.to_line();
+            assert_eq!(line.matches('\n').count(), 1, "exactly one line: {line}");
+            assert_eq!(Msg::from_line(&line).unwrap(), m);
+        }
+    }
+
+    #[test]
+    fn step_json_is_carried_byte_for_byte() {
+        // The game's JSON must arrive unchanged: no re-formatting of numbers or key order.
+        let raw = r#"{"edits":[{"Tree":{"Place":{"tree":{"scale":0.887458,"id":397},"index":100258}}}]}"#;
+        let line = Msg::Propose { local_seq: 1, based_on: 0, entry: step(raw) }.to_line();
+        match Msg::from_line(&line).unwrap() {
+            Msg::Propose { entry: Entry::Step { step }, .. } => assert_eq!(step.get(), raw),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn hello_check_refuses_other_protocols_and_builds() {
+        assert!(check_hello(PROTOCOL, "b1", "b1").is_ok());
+        assert!(check_hello(PROTOCOL + 1, "b1", "b1").is_err());
+        assert!(check_hello(PROTOCOL, "b2", "b1").is_err());
+    }
+}
