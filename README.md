@@ -7,9 +7,9 @@ Windows.
 Unofficial fan project. Not affiliated with or endorsed by Pounce Light. No game files are
 included or changed: the mod is a small library loaded into the game at launch.
 
-> **Status: early development. Nothing is playable yet.** On Linux the agent runs inside
-> the game and captures every edit a player commits; replaying remote edits and the
-> network are next.
+> **Status: early development. Nothing is playable yet.** On Linux the agent captures every
+> edit a player commits and replays edits it is given, inside the real game; the network
+> between players is next.
 > See [Status](#status).
 
 ## How it works
@@ -38,7 +38,7 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Linux: hook points located | 8 of 8 (`tgcoop analyze hooks`) |
 | Linux: agent loaded into the game | Works: hooks installed before `main`, main loop runs through the frame hook |
 | Capturing local edits | Works on Linux: each committed step copied as the game's own JSON (checked against the intro build) |
-| Replaying remote edits | Not started |
+| Replaying remote edits | Works on Linux: a step's JSON is rebuilt by the game's own deserializer, appended and redone; the game persists it (checked against its save file) |
 | Networking (Steam, direct IP) | Not started |
 | Windows build | Not started (needs the Windows executable analyzed) |
 | Automated two-client tests | Not started |
@@ -53,6 +53,8 @@ tgcoop analyze calls <exe> <function>        list the calls a function makes
 tgcoop testbed create|list|remove <name>     isolated copies of the game for tests
 tgcoop launch --testbed <name> [--wait]      start a testbed's game with the agent
 tgcoop stop --testbed <name>                 stop it
+tgcoop agent --testbed <name> status|undo|redo|apply --file <step.json>
+tgcoop analyze callers <exe> <function>      every call site that reaches a function
 ```
 
 Every command takes `--json` and then prints one envelope:

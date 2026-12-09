@@ -90,6 +90,25 @@ pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Resul
     Ok(Report::new("tgcoop.launch.v1", l, text))
 }
 
+/// `tgcoop agent --testbed <name> <action>`
+pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>) -> Result<Report, CliError> {
+    let root = testbed::root(root)?;
+    let dir = testbed::dir_of(&root, name)?;
+    let step = match file {
+        Some(f) => {
+            let text = std::fs::read_to_string(f).map_err(|e| CliError::new("io", format!("{}: {e}", f.display())))?;
+            let v: serde_json::Value =
+                serde_json::from_str(text.trim()).map_err(|e| CliError::new("bad-step", e.to_string()))?;
+            // Accept a bare step or a captured.jsonl line {"seq":..,"step":{..}}.
+            Some(v.get("step").cloned().unwrap_or(v))
+        }
+        None => None,
+    };
+    let data = crate::agent::command(&dir, cmd, step)?;
+    let text = format!("{}\n", serde_json::to_string_pretty(&data).unwrap_or_default());
+    Ok(Report::new("tgcoop.agent.v1", data, text))
+}
+
 /// `tgcoop stop --testbed <name>`
 pub fn stop(root: Option<&Path>, name: &str) -> Result<Report, CliError> {
     let root = testbed::root(root)?;
@@ -311,12 +330,36 @@ pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
     let map = map(exe)?;
     let a = open(&map)?;
     let hooks = a.resolve_hooks(&specs);
+    let site_specs = catalog::call_sites().map_err(|e| CliError::new("catalog", e.to_string()))?;
+    let sites: Vec<_> = site_specs.iter().map(|s| a.resolve_call_site(s)).collect();
     let mut text = String::new();
     for h in &hooks {
         let mark = if h.is_resolved() { "ok " } else if h.required { "MISSING" } else { "missing" };
         let _ = writeln!(text, "{mark:8} {:32} {}", h.id, status_reason(&h.status));
     }
-    let required_missing = hooks.iter().filter(|h| h.required && !h.is_resolved()).count();
+    for s in &sites {
+        match (&s.site, &s.error) {
+            (Some(site), _) => {
+                let args: Vec<String> = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+                    .iter()
+                    .zip(site.args.iter())
+                    .filter_map(|(r, v)| {
+                        v.map(|v| match v {
+                            analysis::ArgValue::Addr(x) => format!("{r}=&{}", hex(x)),
+                            analysis::ArgValue::Imm(x) => format!("{r}={x}"),
+                        })
+                    })
+                    .collect();
+                let _ = writeln!(text, "{:8} {:32} call {} at {} [{}]", "ok", s.id, hex(site.target), hex(site.at), args.join(" "));
+            }
+            (None, err) => {
+                let mark = if s.required { "MISSING" } else { "missing" };
+                let _ = writeln!(text, "{mark:8} {:32} {}", s.id, err.as_deref().unwrap_or(""));
+            }
+        }
+    }
+    let required_missing = hooks.iter().filter(|h| h.required && !h.is_resolved()).count()
+        + sites.iter().filter(|s| s.required && s.site.is_none()).count();
     let _ = writeln!(
         text,
         "\n{} of {} hooks resolved; {required_missing} required missing ({} symbols indexed)",
@@ -326,7 +369,7 @@ pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
     );
     let mut report = Report::new(
         "tgcoop.analyze.hooks.v1",
-        serde_json::json!({ "exe": exe, "symbols": a.symbol_count(), "hooks": hooks }),
+        serde_json::json!({ "exe": exe, "symbols": a.symbol_count(), "hooks": hooks, "call_sites": sites }),
         text,
     );
     report.failed_check = required_missing > 0;
@@ -348,6 +391,42 @@ pub fn analyze_symbols(exe: &Path, pattern: &str, limit: usize) -> Result<Report
     Ok(Report::new(
         "tgcoop.analyze.symbols.v1",
         serde_json::json!({ "pattern": pattern, "total": total, "symbols": shown }),
+        text,
+    ))
+}
+
+/// `tgcoop analyze callers <exe> <function|0xaddr>`
+pub fn analyze_callers(exe: &Path, function: &str) -> Result<Report, CliError> {
+    let map = map(exe)?;
+    let a = open(&map)?;
+    let target = match function.strip_prefix("0x") {
+        Some(hex_addr) => u64::from_str_radix(hex_addr, 16).map_err(|e| CliError::new("bad-address", e.to_string()))?,
+        None => {
+            let syms = a.lookup(function);
+            match syms.as_slice() {
+                [one] => one.addr,
+                [] => return Err(CliError::new("not-found", format!("no symbol `{function}`"))),
+                many => {
+                    return Err(CliError::new(
+                        "ambiguous",
+                        format!("{} symbols named `{function}`; pass an address", many.len()),
+                    ));
+                }
+            }
+        }
+    };
+    let callers = a.callers_of(target);
+    let mut text = format!("{} call site(s) reach {}\n", callers.len(), hex(target));
+    let rows: Vec<_> = callers
+        .iter()
+        .map(|(f, c)| {
+            let _ = writeln!(text, "  {:>10}  {:9} in {}", hex(c.at), format!("{:?}", c.kind), f.name);
+            serde_json::json!({ "function": f, "call": c })
+        })
+        .collect();
+    Ok(Report::new(
+        "tgcoop.analyze.callers.v1",
+        serde_json::json!({ "target": target, "callers": rows }),
         text,
     ))
 }

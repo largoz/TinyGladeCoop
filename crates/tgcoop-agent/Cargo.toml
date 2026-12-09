@@ -14,6 +14,10 @@ crate-type = ["cdylib", "rlib"]
 tgcoop-core.workspace = true
 tgcoop-hook = { path = "../tgcoop-hook" }
 serde_json.workspace = true
+# The game's own serde_json fork, same revision and features as the game's Cargo.lock and
+# binary show (raw_value on; arbitrary_precision and preserve_order off). The agent builds
+# serde_json::Value trees that the game's deserializers consume, so the layouts must match.
+game-json = { package = "serde_json", git = "https://github.com/PounceLight/json.git", rev = "9bf7c40f0c47f6bac5568cb6883c5fb1086aab6c", features = ["raw_value"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -86,6 +86,34 @@ pub struct Call {
     pub target_name: Option<String>,
 }
 
+/// A constant an argument register holds at a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArgValue {
+    /// Address loaded with `lea reg, [rip+X]`.
+    Addr(u64),
+    /// Immediate loaded with `mov reg, imm`.
+    Imm(u64),
+}
+
+/// One call with its argument registers rdi, rsi, rdx, rcx, r8, r9.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CallSite {
+    pub at: u64,
+    pub target: u64,
+    pub args: [Option<ArgValue>; 6],
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CallSiteResolution {
+    pub id: String,
+    pub required: bool,
+    pub site: Option<CallSite>,
+    pub error: Option<String>,
+}
+
+pub use crate::catalog::CallSiteSpec;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum HookStatus {
@@ -259,6 +287,125 @@ impl<'data> Analysis<'data> {
         calls
     }
 
+    /// Every call site in the executable whose target is `target` (direct calls, calls
+    /// through the GOT and tail jumps), as (calling function, call). Decodes every
+    /// function once: seconds on a large binary.
+    pub fn callers_of(&self, target: u64) -> Vec<(&Sym, Call)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for &i in &self.by_addr {
+            let f = &self.syms[i];
+            if f.size == 0 || !seen.insert(f.addr) {
+                continue; // aliases share code: decode each address once
+            }
+            for call in self.calls(f) {
+                if call.target == Some(target) {
+                    out.push((f, call));
+                }
+            }
+        }
+        out
+    }
+
+    /// Calls from `caller` to functions named `callee`, with the constant values the
+    /// integer argument registers hold at each call (`lea reg, [rip+X]` and `mov reg, imm`
+    /// since the previous call; a register written any other way is unknown).
+    pub fn call_sites(&self, caller: &Sym, callee: &str) -> Vec<CallSite> {
+        use iced_x86::{InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+        const ARGS: [Register; 6] = [Register::RDI, Register::RSI, Register::RDX, Register::RCX, Register::R8, Register::R9];
+        let Some(code) = self.bytes_of(caller) else {
+            return Vec::new();
+        };
+        let wanted: HashSet<u64> = self.lookup(callee).iter().map(|s| s.addr).collect();
+        let mut decoder = Decoder::with_ip(64, code, caller.addr, DecoderOptions::NONE);
+        let mut info = InstructionInfoFactory::new();
+        let mut instr = Instruction::default();
+        let mut regs: [Option<ArgValue>; 6] = [None; 6];
+        let mut out = Vec::new();
+        let slot = |r: Register| ARGS.iter().position(|a| *a == r.full_register());
+        while decoder.can_decode() {
+            decoder.decode_out(&mut instr);
+            if instr.flow_control() == FlowControl::Call {
+                let target = instr.near_branch_target();
+                if wanted.contains(&target) {
+                    out.push(CallSite { at: instr.ip(), target, args: regs });
+                }
+                regs = [None; 6];
+                continue;
+            }
+            // Record constant set-ups of argument registers.
+            if instr.op_count() == 2 && instr.op0_kind() == OpKind::Register
+                && let Some(i) = slot(instr.op0_register())
+            {
+                let value = match (instr.mnemonic(), instr.op1_kind()) {
+                    (Mnemonic::Lea, OpKind::Memory) if instr.is_ip_rel_memory_operand() => {
+                        Some(ArgValue::Addr(instr.ip_rel_memory_address()))
+                    }
+                    (Mnemonic::Mov, OpKind::Immediate32 | OpKind::Immediate64 | OpKind::Immediate32to64) => {
+                        Some(ArgValue::Imm(instr.immediate(1)))
+                    }
+                    _ => None,
+                };
+                if value.is_some() {
+                    regs[i] = value;
+                    continue;
+                }
+            }
+            // Anything else that writes an argument register makes it unknown.
+            for used in info.info(&instr).used_registers() {
+                if matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)
+                    && let Some(i) = slot(used.register())
+                {
+                    regs[i] = None;
+                }
+            }
+        }
+        out
+    }
+
+    /// Bytes at a virtual address, up to `len`, from the section holding it.
+    pub fn bytes_at(&self, addr: u64, len: usize) -> Option<&'data [u8]> {
+        let section = self
+            .file
+            .sections()
+            .find(|s| s.address() <= addr && addr < s.address() + s.size())?;
+        let data = section.data().ok()?;
+        let start = (addr - section.address()) as usize;
+        data.get(start..(start + len).min(data.len()))
+    }
+
+    /// Resolves a call-site rule of the catalog.
+    pub fn resolve_call_site(&self, spec: &CallSiteSpec) -> CallSiteResolution {
+        let status = (|| {
+            let callers = self.lookup(&spec.caller);
+            let [caller] = callers.as_slice() else {
+                return Err(format!("caller `{}` has {} symbols, not exactly one", spec.caller, callers.len()));
+            };
+            let mut sites = self.call_sites(caller, &spec.callee);
+            if let Some(rule) = &spec.arg_str {
+                let i = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+                    .iter()
+                    .position(|r| *r == rule.reg)
+                    .ok_or_else(|| format!("unknown register `{}`", rule.reg))?;
+                sites.retain(|s| match s.args[i] {
+                    Some(ArgValue::Addr(a)) => self.bytes_at(a, rule.prefix.len()) == Some(rule.prefix.as_bytes()),
+                    _ => false,
+                });
+            }
+            match sites.as_slice() {
+                [one] => Ok(*one),
+                [] => Err("no call site matches".into()),
+                many => Err(format!("{} call sites match; tighten the rule", many.len())),
+            }
+        })();
+        CallSiteResolution {
+            id: spec.id.clone(),
+            required: spec.required,
+            site: status.as_ref().ok().copied(),
+            error: status.err(),
+        }
+    }
+
     /// Resolves every hook point of the catalog.
     pub fn resolve_hooks(&self, specs: &[HookSpec]) -> Vec<HookResolution> {
         specs.iter().map(|spec| self.resolve_hook(spec)).collect()
@@ -295,6 +442,10 @@ impl<'data> Analysis<'data> {
                     reason: format!("no candidate is called by `{caller_name}`"),
                 };
             }
+        }
+        if spec.any_identical && candidates.len() > 1 && candidates.iter().all(|s| s.size == candidates[0].size) {
+            candidates.sort_by_key(|s| s.addr);
+            candidates.truncate(1);
         }
         match candidates.as_slice() {
             [one] => HookStatus::Resolved {
@@ -370,6 +521,7 @@ mod tests {
             id: "t".into(),
             symbol: symbol.into(),
             called_from: called_from.map(str::to_owned),
+            any_identical: false,
             role: HookRole::Capture,
             required: true,
             note: String::new(),
@@ -394,6 +546,16 @@ mod tests {
         assert!(
             calls.iter().any(|c| c.target == Some(callee[0].addr)),
             "the caller's calls must include the callee: {calls:?}"
+        );
+        let callers = a.callers_of(callee[0].addr);
+        assert!(
+            callers.iter().any(|(f, _)| f.name == caller_name),
+            "the reverse search finds the planted caller: {:?}",
+            callers.iter().map(|(f, _)| &f.name).collect::<Vec<_>>()
+        );
+        assert!(
+            a.callers_of(caller[0].addr).iter().all(|(f, _)| f.name != callee_name),
+            "and not the other way round"
         );
         assert_eq!(a.symbol_at(callee[0].addr + 1).map(|s| s.name.as_str()), Some(callee_name));
 

@@ -305,6 +305,18 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
+version = "1.0.151"
+source = "git+https://github.com/PounceLight/json.git?rev=9bf7c40f0c47f6bac5568cb6883c5fb1086aab6c#9bf7c40f0c47f6bac5568cb6883c5fb1086aab6c"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
+name = "serde_json"
 version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
@@ -358,7 +370,8 @@ name = "tgcoop-agent"
 version = "0.1.0"
 dependencies = [
  "libc",
- "serde_json",
+ "serde_json 1.0.151",
+ "serde_json 1.0.157",
  "tgcoop-core",
  "tgcoop-hook",
 ]
@@ -370,7 +383,7 @@ dependencies = [
  "anyhow",
  "clap",
  "serde",
- "serde_json",
+ "serde_json 1.0.157",
  "tgcoop-core",
 ]
 
@@ -383,7 +396,7 @@ dependencies = [
  "object",
  "rustc-demangle",
  "serde",
- "serde_json",
+ "serde_json 1.0.157",
  "sha2",
  "thiserror",
  "toml",

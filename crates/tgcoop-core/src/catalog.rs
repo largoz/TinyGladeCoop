@@ -44,10 +44,37 @@ pub struct HookSpec {
     pub symbol: String,
     #[serde(default)]
     pub called_from: Option<String>,
+    /// Several symbols of this name are copies of the same function (same size, e.g.
+    /// drop glue emitted in several code units): take the lowest address.
+    #[serde(default)]
+    pub any_identical: bool,
     pub role: HookRole,
     pub required: bool,
     #[serde(default)]
     pub note: String,
+}
+
+/// A call the game makes, found by its caller, its callee and the constants it passes;
+/// gives the callee's address and those constants (for calling it the same way).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallSiteSpec {
+    pub id: String,
+    pub caller: String,
+    pub callee: String,
+    /// Keep only calls where this register points at a string starting with `prefix`.
+    #[serde(default)]
+    pub arg_str: Option<ArgStrRule>,
+    pub required: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArgStrRule {
+    pub reg: String,
+    pub prefix: String,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +82,14 @@ pub struct HookSpec {
 struct HooksFile {
     schema: u32,
     hook: Vec<HookSpec>,
+    #[serde(default)]
+    call_site: Vec<CallSiteSpec>,
+}
+
+/// The call-site rules of the shipped catalog.
+pub fn call_sites() -> Result<Vec<CallSiteSpec>, CatalogError> {
+    let file: HooksFile = toml::from_str(HOOKS_TOML)?;
+    Ok(file.call_site)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

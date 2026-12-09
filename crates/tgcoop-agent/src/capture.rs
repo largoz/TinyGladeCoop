@@ -94,6 +94,12 @@ fn sink() -> &'static Option<Mutex<File>> {
 
 /// One captured step: the game's own JSON for it.
 fn on_step(json: &[u8]) {
+    if crate::apply::take_echo(json) {
+        // The game's autosave of a step we applied from the network: persisted, as it
+        // must be, but not the local player's and not sent back.
+        log::line(&format!("autosave echo of an applied remote step ({} bytes): persisted, not forwarded", json.len()));
+        return;
+    }
     let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     let valid = serde_json::from_slice::<serde_json::Value>(json).is_ok();
     log::line(&format!("captured step #{seq}: {} bytes of JSON (valid: {valid})", json.len()));

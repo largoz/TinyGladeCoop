@@ -64,8 +64,28 @@ required = true
 note = "Main-thread frame tick: the agent applies queued remote steps here."
 
 [[hook]]
+id = "history.nuke_future_states"
+symbol = "country_core::resources::history::History::nuke_future_states"
+role = "apply"
+required = true
+note = "Drops the redo future of the edit chain (and the snapshots past it). Called before a remote step is appended."
+
+[[hook]]
 id = "ecs.schedule_run"
 symbol = "bevy_ecs::schedule::schedule::Schedule::run"
 role = "frame"
 required = false
 note = "Receives &mut Schedule and &mut World for every schedule the app runs."
+
+# Calls the mod repeats with the game's own arguments.
+#   caller / callee  demangled names; arg_str keeps the call whose register points at a
+#   string starting with `prefix`. Resolution gives the callee address and the constant
+#   values of rdi, rsi, rdx, rcx, r8, r9 at that call.
+
+[[call_site]]
+id = "load.history_from_value"
+caller = "country_core::systems::save::load_game::parse_saved_game_data"
+callee = "serde_json::value::de::<impl serde_core::de::Deserializer for serde_json::value::Value>::deserialize_struct"
+arg_str = { reg = "rdx", prefix = "History" }
+required = true
+note = "The game's History deserializer from a serde_json::Value (struct name \"History\" in rdx/rcx, field list in r8/r9). A remote step wrapped in a one-step History goes through it, so every field of the MultiEdit is built by the game's own code."

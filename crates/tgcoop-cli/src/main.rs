@@ -3,6 +3,7 @@
 //! Every command prints readable text, or with `--json` one JSON envelope (see
 //! [`output`]). Exit codes: 0 success, 1 error, 2 the command ran and its check failed.
 
+mod agent;
 mod commands;
 mod launch;
 mod output;
@@ -75,6 +76,31 @@ enum Command {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// Drive the agent inside a running testbed game
+    Agent {
+        #[arg(long)]
+        testbed: String,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[command(subcommand)]
+        action: AgentAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentAction {
+    /// Agent state: frames, self-test, edit chain, captured and applied steps
+    Status,
+    /// Ask the game to undo one step
+    Undo,
+    /// Ask the game to redo one step
+    Redo,
+    /// Apply a step (the game's JSON for one MultiEdit) as if it came from a peer
+    Apply {
+        /// File with the step's JSON, or a captured.jsonl line ({"step": ...})
+        #[arg(long)]
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -123,6 +149,12 @@ enum AnalyzeCommand {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// List every call site that reaches a function (direct, through the GOT, tail jump)
+    Callers {
+        exe: PathBuf,
+        /// Exact demangled name of the function, or its address (0x...)
+        function: String,
+    },
     /// List the calls a function makes, with their targets named
     Calls {
         exe: PathBuf,
@@ -144,6 +176,10 @@ fn main() {
         Command::Analyze(AnalyzeCommand::Symbols { exe, pattern, limit }) => (
             "tgcoop.analyze.symbols.v1",
             commands::analyze_symbols(&exe, &pattern, limit),
+        ),
+        Command::Analyze(AnalyzeCommand::Callers { exe, function }) => (
+            "tgcoop.analyze.callers.v1",
+            commands::analyze_callers(&exe, &function),
         ),
         Command::Analyze(AnalyzeCommand::Calls { exe, function, index }) => (
             "tgcoop.analyze.calls.v1",
@@ -183,6 +219,15 @@ fn main() {
             ),
         ),
         Command::Stop { testbed, root } => ("tgcoop.stop.v1", commands::stop(root.as_deref(), &testbed)),
+        Command::Agent { testbed, root, action } => {
+            let (cmd, file) = match action {
+                AgentAction::Status => ("status", None),
+                AgentAction::Undo => ("undo", None),
+                AgentAction::Redo => ("redo", None),
+                AgentAction::Apply { file } => ("apply", Some(file)),
+            };
+            ("tgcoop.agent.v1", commands::agent(root.as_deref(), &testbed, cmd, file.as_deref()))
+        }
     };
     std::process::exit(output::emit(cli.json, schema, outcome));
 }

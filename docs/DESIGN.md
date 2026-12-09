@@ -44,6 +44,36 @@ In code (**observed**, symbol names and source lines):
 format), so the mod can carry steps as that JSON and never mirror the dozens of edit types
 in its own code. Each copy of the game rebuilds geometry from steps itself.
 
+### Layouts read from the game's code (build 25804425)
+
+All **observed** in the disassembly of the named functions (`tools/annotate.py`: every
+instruction with its inlined function and source line). Layout of `std` and `bevy_ecs`
+types also follows from compiling the same versions with the same rustc.
+
+| Type | Layout | Evidence |
+|---|---|---|
+| `Vec<T>` | `{cap @0, ptr @8, len @16}` | `add_history_edit_to_save_file` builds one on its stack |
+| `History` | `edit_chain: Vec<MultiEdit>` @0x00; `snapshots: Vec<HistoryChainSnapshot>` @0x18; step being recorded `Option<MultiEdit>` @0x30 (None = cap `0x8000000000000000`); a step count clamped to the chain length @0x58; random identity `u64` @0x60 (renewed on every change); **`chain_index: i32` @0x68** (current step, -1 = none; redo future = `edit_chain[chain_index+1..]`); two more 32-bit fields @0x6c, @0x70 | `History::nuke_future_states` (reset path writes every field), `History::add` |
+| `MultiEdit` | 40 bytes: `edits: Vec<EditType>`, an `Arc<_>`, a `Box<StairsHistoryDiff>` (0x60 bytes) | stride 0x28 in `nuke_future_states`; construction in `History::add` |
+| `History::add(&mut self, edit: EditType, ..)` | appends **one edit** to the step being recorded | `History::add` (rsi = edit, discriminant compared with 7) |
+| `HistoryCmd` | **4 bytes**; byte 0 two-valued (2 = `None` niche), byte 1 an enum (4 is special), byte 2 used separately | `history_process` reads `PendingHistoryCommands` with 32-bit loads |
+| `PendingHistoryCommands` | resource holding `VecDeque<HistoryCmd>` `{cap, ptr, head @0x10, len @0x18}` | `pop_front` inlined in `history_process` |
+| `Messages<HistoryCmd>` | two buffers (ptr/len @0x08/0x10 and @0x28/0x30), message counter @0x40; `MessageInstance<HistoryCmd>` 16 bytes (so `bevy_ecs` without `track_location`) | `MessageReader` inlined in `history_process` |
+| `history_process(..)` | rdi = `ResMut<History>`, rcx = `MessageReader<HistoryCmd>`, rsi/rdx/r8/r9 + stack = other params; `ResMut` = `{value, added, changed, last_run @0x18, this_run @0x1c}` | prologue of `history_process` |
+
+### Applying a remote step (plan, not built yet)
+
+1. Parse each edit with the game's `<EditType as Deserialize>::deserialize` (0x2065110,
+   one instantiation; the serde_json reader type it expects is still to be read).
+2. Assemble the 40-byte `MultiEdit` (edits + the two runtime-only fields, built the way
+   `History::add` builds them).
+3. From a hook on `history_process` (runs every frame, main thread): if no local
+   recording is in progress, call the game's `nuke_future_states`, push the step onto
+   `edit_chain`, queue a Redo `HistoryCmd` in `PendingHistoryCommands`; the game's own
+   replay systems build it.
+4. Persist it with the game's `add_history_edit_to_save_file`, with capture suppressed
+   for that call (no echo back to the network).
+
 ## Architecture
 
 ```

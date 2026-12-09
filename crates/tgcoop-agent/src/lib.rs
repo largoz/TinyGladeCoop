@@ -15,8 +15,11 @@
 
 #![cfg(target_arch = "x86_64")]
 
+pub mod apply;
 pub mod capture;
+pub mod control;
 pub mod frame;
+pub mod history;
 pub mod log;
 
 #[cfg(target_os = "linux")]
@@ -70,6 +73,30 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
     let update = point(&hooks, "app.update", bias)?;
     let serialize = point(&hooks, "history.multiedit_serialize", bias)?;
     let add_edit = point(&hooks, "save.add_history_edit", bias)?;
+    let process = point(&hooks, "history.process", bias)?;
+    let nuke = point(&hooks, "history.nuke_future_states", bias)?;
+
+    // The game's History deserializer, with the constants of its own call.
+    let site_specs = catalog::call_sites().map_err(|e| e.to_string())?;
+    let spec = site_specs
+        .iter()
+        .find(|s| s.id == "load.history_from_value")
+        .ok_or("call site load.history_from_value is not in the catalog")?;
+    let site = a.resolve_call_site(spec).site.ok_or("call site load.history_from_value not found")?;
+    use analysis::ArgValue::{Addr, Imm};
+    let (Some(Addr(name)), Some(Imm(name_len)), Some(Addr(fields)), Some(Imm(fields_len))) =
+        (site.args[2], site.args[3], site.args[4], site.args[5])
+    else {
+        return Err(format!("load.history_from_value: unexpected arguments {:?}", site.args));
+    };
+    apply::set_fns(apply::GameFns {
+        history_from_value: bias + site.target as usize,
+        name: bias + name as usize,
+        name_len: name_len as usize,
+        fields: bias + fields as usize,
+        fields_len: fields_len as usize,
+        nuke_future_states: nuke.addr,
+    });
     drop(a);
     drop(map);
 
@@ -84,7 +111,12 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
         let h = InlineHook::install(serialize.addr, capture::entry_address(), Some(serialize.size))
             .map_err(|e| format!("history.multiedit_serialize: {e}"))?;
         capture::set_trampoline(h.trampoline());
+
+        let h = InlineHook::install(process.addr, history::entry_address(), Some(process.size))
+            .map_err(|e| format!("history.process: {e}"))?;
+        history::set_trampoline(h.trampoline());
     }
-    log::line("hooks installed: app.update, history.multiedit_serialize");
+    log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
+    control::start();
     Ok(())
 }

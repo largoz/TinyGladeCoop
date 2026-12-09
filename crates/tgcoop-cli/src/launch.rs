@@ -83,6 +83,7 @@ pub fn launch(dir: &Path, opts: LaunchOptions<'_>) -> Result<Launched, CliError>
         .args(&opts.args)
         .env("TGCOOP_LOG", &log)
         .env("TGCOOP_CAPTURE", &capture)
+        .env("TGCOOP_CONTROL", dir.join("control.json"))
         .env("SteamAppId", game::APP_ID.to_string())
         .env("SteamGameId", game::APP_ID.to_string())
         .stdin(Stdio::null())
