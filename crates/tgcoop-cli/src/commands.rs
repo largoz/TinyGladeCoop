@@ -187,7 +187,7 @@ pub fn doctor(game_dir: Option<&Path>) -> Result<Report, CliError> {
         };
         let identity = game::identify(&install).map_err(|e| CliError::new("identify", e.to_string()))?;
         let (hooks, hooks_error) = match install.platform {
-            Platform::LinuxX86_64 => match resolve_hooks(&install.exe, &specs) {
+            Platform::LinuxX86_64 | Platform::WindowsX86_64 => match resolve_hooks(&install.exe, &specs) {
                 Ok(h) => (Some(h), None),
                 Err(e) => (None, Some(e)),
             },
@@ -233,7 +233,7 @@ fn manifest_next_to(dir: &Path) -> Option<AppManifest> {
 
 fn resolve_hooks(exe: &Path, specs: &[catalog::HookSpec]) -> Result<Vec<HookResolution>, String> {
     let map = analysis::map_file(exe).map_err(|e| e.to_string())?;
-    let a = Analysis::new(&map).map_err(|e| e.to_string())?;
+    let a = open(&map, exe).map_err(|e| e.message)?;
     Ok(a.resolve_hooks(specs))
 }
 
@@ -320,15 +320,25 @@ fn map(exe: &Path) -> Result<analysis::Mmap, CliError> {
     analysis::map_file(exe).map_err(|e| CliError::new("open", e.to_string()))
 }
 
-fn open(map: &analysis::Mmap) -> Result<Analysis<'_>, CliError> {
-    Analysis::new(map).map_err(|e| CliError::new("analysis", e.to_string()))
+/// Parses an executable: ELF from its own symbol table; PE with the PDB it names (looked
+/// for next to the executable), which must match it.
+fn open<'a>(map: &'a analysis::Mmap, exe: &Path) -> Result<Analysis<'a>, CliError> {
+    let err = |e: analysis::AnalysisError| CliError::new("analysis", e.to_string());
+    if !map.starts_with(b"MZ") {
+        return Analysis::new(map).map_err(err);
+    }
+    let named = analysis::pdb_file_name(map).ok_or_else(|| CliError::new("no-pdb", "the executable names no PDB"))?;
+    let pdb_path = exe.with_file_name(&named);
+    let pdb = analysis::map_file(&pdb_path)
+        .map_err(|e| CliError::new("no-pdb", format!("{named} next to the executable: {e}")))?;
+    Analysis::with_pdb(map, &pdb).map_err(err)
 }
 
 /// `tgcoop analyze hooks <exe>`
 pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
     let specs = catalog::hooks().map_err(|e| CliError::new("catalog", e.to_string()))?;
     let map = map(exe)?;
-    let a = open(&map)?;
+    let a = open(&map, exe)?;
     let hooks = a.resolve_hooks(&specs);
     let site_specs = catalog::call_sites().map_err(|e| CliError::new("catalog", e.to_string()))?;
     let sites: Vec<_> = site_specs.iter().map(|s| a.resolve_call_site(s)).collect();
@@ -340,7 +350,9 @@ pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
     for s in &sites {
         match (&s.site, &s.error) {
             (Some(site), _) => {
-                let args: Vec<String> = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+                let args: Vec<String> = a
+                    .abi()
+                    .arg_names()
                     .iter()
                     .zip(site.args.iter())
                     .filter_map(|(r, v)| {
@@ -379,7 +391,7 @@ pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
 /// `tgcoop analyze symbols <exe> <pattern>`
 pub fn analyze_symbols(exe: &Path, pattern: &str, limit: usize) -> Result<Report, CliError> {
     let map = map(exe)?;
-    let a = open(&map)?;
+    let a = open(&map, exe)?;
     let hits = a.search(pattern);
     let total = hits.len();
     let shown: Vec<_> = hits.into_iter().take(limit).collect();
@@ -398,7 +410,7 @@ pub fn analyze_symbols(exe: &Path, pattern: &str, limit: usize) -> Result<Report
 /// `tgcoop analyze callers <exe> <function|0xaddr>`
 pub fn analyze_callers(exe: &Path, function: &str) -> Result<Report, CliError> {
     let map = map(exe)?;
-    let a = open(&map)?;
+    let a = open(&map, exe)?;
     let target = match function.strip_prefix("0x") {
         Some(hex_addr) => u64::from_str_radix(hex_addr, 16).map_err(|e| CliError::new("bad-address", e.to_string()))?,
         None => {
@@ -434,7 +446,7 @@ pub fn analyze_callers(exe: &Path, function: &str) -> Result<Report, CliError> {
 /// `tgcoop analyze calls <exe> <function>`
 pub fn analyze_calls(exe: &Path, function: &str, index: usize) -> Result<Report, CliError> {
     let map = map(exe)?;
-    let a = open(&map)?;
+    let a = open(&map, exe)?;
     let syms = a.lookup(function);
     let Some(sym) = syms.get(index) else {
         return Err(CliError::new(

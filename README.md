@@ -39,8 +39,8 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Linux: agent loaded into the game | Works: hooks installed before `main`, main loop runs through the frame hook |
 | Capturing local edits | Works on Linux: each committed step copied as the game's own JSON (checked against the intro build) |
 | Replaying remote edits | Works on Linux: a step's JSON is rebuilt by the game's own deserializer, appended and redone; the game persists it (checked against its save file) |
-| Networking (Steam, direct IP) | Not started |
-| Windows build | Not started (needs the Windows executable analyzed) |
+| Networking | Direct IP works on Linux: two copies stay in sync through undo, redo, strokes and a simultaneous race (`tools/two-copy-test.sh`); Steam invites not started |
+| Windows build | Analyzed: ships its PDB, all hook points resolve (`tgcoop analyze hooks tiny-glade.exe`); agent loader not written yet |
 | Automated two-client tests | Not started |
 
 ## Command line

@@ -32,6 +32,8 @@ pub enum AnalysisError {
     UnsupportedFormat(String),
     #[error("the executable has no symbol table (stripped)")]
     NoSymbols,
+    #[error("PDB: {0}")]
+    Pdb(String),
 }
 
 /// Maps a file read-only. The map must outlive the [`Analysis`] built on it.
@@ -96,7 +98,28 @@ pub enum ArgValue {
     Imm(u64),
 }
 
-/// One call with its argument registers rdi, rsi, rdx, rcx, r8, r9.
+/// Calling convention of the analyzed executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Abi {
+    /// System V x86-64 (Linux): integer arguments in rdi, rsi, rdx, rcx, r8, r9.
+    SysV,
+    /// Windows x64: rcx, rdx, r8, r9, then the stack at [rsp+0x20], [rsp+0x28], ...
+    Win64,
+}
+
+impl Abi {
+    /// Where the first six integer arguments live, by position (a hidden return pointer
+    /// counts as argument 0 in both conventions).
+    pub fn arg_names(self) -> [&'static str; 6] {
+        match self {
+            Abi::SysV => ["rdi", "rsi", "rdx", "rcx", "r8", "r9"],
+            Abi::Win64 => ["rcx", "rdx", "r8", "r9", "[rsp+0x20]", "[rsp+0x28]"],
+        }
+    }
+}
+
+/// One call with the constants of its first six integer arguments, by ABI position.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct CallSite {
     pub at: u64,
@@ -140,18 +163,27 @@ impl HookResolution {
 /// A parsed executable with its symbol index.
 pub struct Analysis<'data> {
     file: object::File<'data>,
+    abi: Abi,
     syms: Vec<Sym>,
     by_name: HashMap<String, Vec<usize>>,
     /// Indices into `syms`, sorted by address.
     by_addr: Vec<usize>,
     got: HashMap<u64, GotTarget>,
+    /// PE only: the PDB's identity, checked against the executable's CodeView record.
+    pdb_identity: Option<String>,
 }
 
 impl<'data> Analysis<'data> {
+    /// An ELF executable with its own symbol table. A PE executable needs its PDB:
+    /// see [`Analysis::with_pdb`].
     pub fn new(data: &'data [u8]) -> Result<Self, AnalysisError> {
         let file = object::File::parse(data)?;
-        if file.format() != object::BinaryFormat::Elf {
-            return Err(AnalysisError::UnsupportedFormat(format!("{:?}", file.format())));
+        match file.format() {
+            object::BinaryFormat::Elf => {}
+            object::BinaryFormat::Pe => {
+                return Err(AnalysisError::UnsupportedFormat("PE without its PDB (use with_pdb)".into()));
+            }
+            other => return Err(AnalysisError::UnsupportedFormat(format!("{other:?}"))),
         }
         let mut syms = Vec::new();
         for sym in file.symbols() {
@@ -167,6 +199,96 @@ impl<'data> Analysis<'data> {
                 size: sym.size(),
             });
         }
+        let got = read_got(&file);
+        Self::assemble(file, Abi::SysV, syms, got, None)
+    }
+
+    /// A PE executable with the PDB built with it. Names come from the PDB's public
+    /// symbols, function extents from the executable's `.pdata` unwind table. Refuses a
+    /// PDB whose GUID and age differ from the executable's CodeView record: a PDB of
+    /// another build would give confident wrong addresses.
+    pub fn with_pdb(data: &'data [u8], pdb_data: &[u8]) -> Result<Self, AnalysisError> {
+        use pdb::FallibleIterator;
+        let file = object::File::parse(data)?;
+        if file.format() != object::BinaryFormat::Pe {
+            return Err(AnalysisError::UnsupportedFormat(format!("{:?} with a PDB", file.format())));
+        }
+        let pdb_err = |e: pdb::Error| AnalysisError::Pdb(e.to_string());
+        let mut pdb = pdb::PDB::open(std::io::Cursor::new(pdb_data)).map_err(pdb_err)?;
+        let info = pdb.pdb_information().map_err(pdb_err)?;
+        let dbi_age = pdb.debug_information().map_err(pdb_err)?.age();
+        let pdb_guid = info.guid.to_bytes_le();
+        let cv = file.pdb_info().ok().flatten().ok_or(AnalysisError::Pdb("the executable names no PDB".into()))?;
+        let age = dbi_age.unwrap_or(info.age);
+        if !pdb_matches(cv.guid(), cv.age(), pdb_guid, age) {
+            return Err(AnalysisError::Pdb(format!(
+                "PDB does not belong to this executable (exe GUID {} age {}, PDB GUID {} age {age})",
+                hex_bytes(&cv.guid()),
+                cv.age(),
+                hex_bytes(&pdb_guid)
+            )));
+        }
+        let identity = format!("{}{:x}", hex_bytes(&cv.guid()), cv.age());
+
+        let base = file.relative_address_base();
+        let extents = pdata_extents(data);
+        let address_map = pdb.address_map().map_err(pdb_err)?;
+        let globals = pdb.global_symbols().map_err(pdb_err)?;
+        let mut raw: Vec<(u64, String)> = Vec::new();
+        let mut iter = globals.iter();
+        while let Some(symbol) = iter.next().map_err(pdb_err)? {
+            if let Ok(pdb::SymbolData::Public(p)) = symbol.parse()
+                && let Some(rva) = p.offset.to_rva(&address_map)
+            {
+                raw.push((u64::from(rva.0), p.name.to_string().into_owned()));
+            }
+        }
+        // Procedure records of every module: local (internal) functions are not public,
+        // and these carry exact lengths.
+        let mut proc_len: HashMap<u64, u64> = HashMap::new();
+        let dbi = pdb.debug_information().map_err(pdb_err)?;
+        let mut modules = dbi.modules().map_err(pdb_err)?;
+        while let Some(module) = modules.next().map_err(pdb_err)? {
+            let Ok(Some(info)) = pdb.module_info(&module) else { continue };
+            let Ok(mut symbols) = info.symbols() else { continue };
+            while let Ok(Some(symbol)) = symbols.next() {
+                if let Ok(pdb::SymbolData::Procedure(p)) = symbol.parse()
+                    && let Some(rva) = p.offset.to_rva(&address_map)
+                {
+                    let rva = u64::from(rva.0);
+                    proc_len.insert(rva, u64::from(p.len));
+                    raw.push((rva, p.name.to_string().into_owned()));
+                }
+            }
+        }
+        // Sizes: the procedure length; else the .pdata extent when one starts at the
+        // symbol; else up to the next symbol (leaf functions have no unwind entry).
+        let mut starts: Vec<u64> = raw.iter().map(|(rva, _)| *rva).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let syms = raw
+            .into_iter()
+            .map(|(rva, name)| {
+                let next = starts.partition_point(|&s| s <= rva);
+                let gap = starts.get(next).map_or(0, |&n| n - rva);
+                let size = proc_len
+                    .get(&rva)
+                    .copied()
+                    .or_else(|| extents.get(&rva).map(|&end| end - rva))
+                    .unwrap_or(gap);
+                Sym { name: demangle(&name), addr: base + rva, size }
+            })
+            .collect();
+        Self::assemble(file, Abi::Win64, syms, HashMap::new(), Some(identity))
+    }
+
+    fn assemble(
+        file: object::File<'data>,
+        abi: Abi,
+        syms: Vec<Sym>,
+        got: HashMap<u64, GotTarget>,
+        pdb_identity: Option<String>,
+    ) -> Result<Self, AnalysisError> {
         if syms.is_empty() {
             return Err(AnalysisError::NoSymbols);
         }
@@ -176,22 +298,31 @@ impl<'data> Analysis<'data> {
         }
         let mut by_addr: Vec<usize> = (0..syms.len()).collect();
         by_addr.sort_by_key(|&i| (syms[i].addr, std::cmp::Reverse(syms[i].size)));
-        let got = read_got(&file);
         Ok(Self {
             file,
+            abi,
             syms,
             by_name,
             by_addr,
             got,
+            pdb_identity,
         })
+    }
+
+    pub fn abi(&self) -> Abi {
+        self.abi
     }
 
     pub fn symbol_count(&self) -> usize {
         self.syms.len()
     }
 
-    /// The executable's build id (ELF `.note.gnu.build-id`), lowercase hex.
+    /// The executable's build identity: the ELF build id, or for PE the GUID and age the
+    /// executable and its PDB share. Lowercase hex.
     pub fn build_id(&self) -> Option<String> {
+        if let Some(id) = &self.pdb_identity {
+            return Some(id.clone());
+        }
         let id = self.file.build_id().ok().flatten()?;
         Some(id.iter().map(|b| format!("{b:02x}")).collect())
     }
@@ -313,12 +444,13 @@ impl<'data> Analysis<'data> {
         out
     }
 
-    /// Calls from `caller` to functions named `callee`, with the constant values the
-    /// integer argument registers hold at each call (`lea reg, [rip+X]` and `mov reg, imm`
-    /// since the previous call; a register written any other way is unknown).
+    /// Calls from `caller` to functions named `callee`, with the constants their first six
+    /// integer arguments hold (by ABI position, see [`Abi`]). Tracked since the previous
+    /// call: `lea reg, [rip+X]`, `mov reg, imm`, register copies, and on Windows constant
+    /// stores to the stack argument slots; anything else writing a register makes it
+    /// unknown.
     pub fn call_sites(&self, caller: &Sym, callee: &str) -> Vec<CallSite> {
         use iced_x86::{InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
-        const ARGS: [Register; 6] = [Register::RDI, Register::RSI, Register::RDX, Register::RCX, Register::R8, Register::R9];
         let Some(code) = self.bytes_of(caller) else {
             return Vec::new();
         };
@@ -326,23 +458,53 @@ impl<'data> Analysis<'data> {
         let mut decoder = Decoder::with_ip(64, code, caller.addr, DecoderOptions::NONE);
         let mut info = InstructionInfoFactory::new();
         let mut instr = Instruction::default();
-        let mut regs: [Option<ArgValue>; 6] = [None; 6];
+        let mut regs: HashMap<Register, ArgValue> = HashMap::new();
+        let mut stack: HashMap<i64, ArgValue> = HashMap::new();
         let mut out = Vec::new();
-        let slot = |r: Register| ARGS.iter().position(|a| *a == r.full_register());
         while decoder.can_decode() {
             decoder.decode_out(&mut instr);
             if instr.flow_control() == FlowControl::Call {
                 let target = instr.near_branch_target();
                 if wanted.contains(&target) {
-                    out.push(CallSite { at: instr.ip(), target, args: regs });
+                    let r = |reg: Register| regs.get(&reg).copied();
+                    let args = match self.abi {
+                        Abi::SysV => [r(Register::RDI), r(Register::RSI), r(Register::RDX), r(Register::RCX), r(Register::R8), r(Register::R9)],
+                        Abi::Win64 => [
+                            r(Register::RCX),
+                            r(Register::RDX),
+                            r(Register::R8),
+                            r(Register::R9),
+                            stack.get(&0x20).copied(),
+                            stack.get(&0x28).copied(),
+                        ],
+                    };
+                    out.push(CallSite { at: instr.ip(), target, args });
                 }
-                regs = [None; 6];
+                regs.clear();
+                stack.clear();
                 continue;
             }
-            // Record constant set-ups of argument registers.
-            if instr.op_count() == 2 && instr.op0_kind() == OpKind::Register
-                && let Some(i) = slot(instr.op0_register())
+            // Constant stores to [rsp+disp] (Windows passes arguments 5+ there).
+            if instr.mnemonic() == Mnemonic::Mov
+                && instr.op0_kind() == OpKind::Memory
+                && instr.memory_base() == Register::RSP
+                && instr.memory_index() == Register::None
             {
+                let disp = instr.memory_displacement64() as i64;
+                let value = match instr.op1_kind() {
+                    OpKind::Register => regs.get(&instr.op1_register().full_register()).copied(),
+                    OpKind::Immediate32 | OpKind::Immediate32to64 | OpKind::Immediate64 => Some(ArgValue::Imm(instr.immediate(1))),
+                    _ => None,
+                };
+                match value {
+                    Some(v) => stack.insert(disp, v),
+                    None => stack.remove(&disp),
+                };
+                continue;
+            }
+            // Constant loads into registers.
+            if instr.op_count() == 2 && instr.op0_kind() == OpKind::Register {
+                let dst = instr.op0_register().full_register();
                 let value = match (instr.mnemonic(), instr.op1_kind()) {
                     (Mnemonic::Lea, OpKind::Memory) if instr.is_ip_rel_memory_operand() => {
                         Some(ArgValue::Addr(instr.ip_rel_memory_address()))
@@ -350,19 +512,18 @@ impl<'data> Analysis<'data> {
                     (Mnemonic::Mov, OpKind::Immediate32 | OpKind::Immediate64 | OpKind::Immediate32to64) => {
                         Some(ArgValue::Imm(instr.immediate(1)))
                     }
+                    (Mnemonic::Mov, OpKind::Register) => regs.get(&instr.op1_register().full_register()).copied(),
                     _ => None,
                 };
-                if value.is_some() {
-                    regs[i] = value;
+                if let Some(v) = value {
+                    regs.insert(dst, v);
                     continue;
                 }
             }
-            // Anything else that writes an argument register makes it unknown.
+            // Anything else that writes a register makes it unknown.
             for used in info.info(&instr).used_registers() {
-                if matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)
-                    && let Some(i) = slot(used.register())
-                {
-                    regs[i] = None;
+                if matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite) {
+                    regs.remove(&used.register().full_register());
                 }
             }
         }
@@ -389,10 +550,10 @@ impl<'data> Analysis<'data> {
             };
             let mut sites = self.call_sites(caller, &spec.callee);
             if let Some(rule) = &spec.arg_str {
-                let i = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
-                    .iter()
-                    .position(|r| *r == rule.reg)
-                    .ok_or_else(|| format!("unknown register `{}`", rule.reg))?;
+                let i = rule.arg;
+                if i >= 6 {
+                    return Err(format!("argument position {i} is past the six tracked"));
+                }
                 sites.retain(|s| match s.args[i] {
                     Some(ArgValue::Addr(a)) => self.bytes_at(a, rule.prefix.len()) == Some(rule.prefix.as_bytes()),
                     _ => false,
@@ -472,6 +633,43 @@ pub fn demangle(raw: &str) -> String {
         Ok(d) => format!("{d:#}"),
         Err(_) => raw.to_owned(),
     }
+}
+
+/// File name of the PDB a PE executable names in its CodeView record.
+pub fn pdb_file_name(data: &[u8]) -> Option<String> {
+    let file = object::File::parse(data).ok()?;
+    let cv = file.pdb_info().ok().flatten()?;
+    let path = String::from_utf8_lossy(cv.path()).into_owned();
+    path.rsplit(['\\', '/']).next().map(str::to_owned)
+}
+
+/// The executable's CodeView record and the PDB agree on GUID and age.
+fn pdb_matches(exe_guid: [u8; 16], exe_age: u32, pdb_guid: [u8; 16], pdb_age: u32) -> bool {
+    exe_guid == pdb_guid && exe_age == pdb_age
+}
+
+fn hex_bytes(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Function extents from a PE's exception directory (`.pdata`): begin RVA -> end RVA.
+fn pdata_extents(data: &[u8]) -> HashMap<u64, u64> {
+    use object::read::pe::PeFile64;
+    let mut out = HashMap::new();
+    let Ok(pe) = PeFile64::parse(data) else { return out };
+    let Some(dir) = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION) else {
+        return out;
+    };
+    let sections = pe.section_table();
+    let Ok(bytes) = dir.data(data, &sections) else { return out };
+    for entry in bytes.chunks_exact(12) {
+        let begin = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let end = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        if end > begin {
+            out.insert(u64::from(begin), u64::from(end));
+        }
+    }
+    out
 }
 
 fn read_got(file: &object::File<'_>) -> HashMap<u64, GotTarget> {
@@ -573,6 +771,23 @@ mod tests {
         assert!(matches!(wrong.status, HookStatus::Missing { .. }), "{wrong:?}");
         let missing = a.resolve_hook(&spec("no::such::function", None));
         assert!(matches!(missing.status, HookStatus::Missing { .. }));
+    }
+
+    #[test]
+    fn a_pdb_of_another_build_is_refused() {
+        let guid = [7u8; 16];
+        assert!(pdb_matches(guid, 3, guid, 3), "control: the same GUID and age match");
+        let mut other = guid;
+        other[15] ^= 1;
+        assert!(!pdb_matches(guid, 3, other, 3), "one GUID byte differs");
+        assert!(!pdb_matches(guid, 3, guid, 4), "the age differs");
+    }
+
+    #[test]
+    fn abi_argument_positions() {
+        assert_eq!(Abi::SysV.arg_names()[2], "rdx");
+        assert_eq!(Abi::Win64.arg_names()[2], "r8");
+        assert_eq!(Abi::Win64.arg_names()[4], "[rsp+0x20]");
     }
 
     #[test]

@@ -78,14 +78,16 @@ required = false
 note = "Receives &mut Schedule and &mut World for every schedule the app runs."
 
 # Calls the mod repeats with the game's own arguments.
-#   caller / callee  demangled names; arg_str keeps the call whose register points at a
-#   string starting with `prefix`. Resolution gives the callee address and the constant
-#   values of rdi, rsi, rdx, rcx, r8, r9 at that call.
+#   caller / callee  demangled names; arg_str keeps the call whose argument `arg` (0-based
+#   ABI position, a hidden return pointer counts as 0) points at a string starting with
+#   `prefix`. Resolution gives the callee address and the constant values of the first six
+#   arguments at that call (rdi..r9 on Linux; rcx, rdx, r8, r9, [rsp+0x20], [rsp+0x28] on
+#   Windows).
 
 [[call_site]]
 id = "load.history_from_value"
 caller = "country_core::systems::save::load_game::parse_saved_game_data"
 callee = "serde_json::value::de::<impl serde_core::de::Deserializer for serde_json::value::Value>::deserialize_struct"
-arg_str = { reg = "rdx", prefix = "History" }
+arg_str = { arg = 2, prefix = "History" }
 required = true
-note = "The game's History deserializer from a serde_json::Value (struct name \"History\" in rdx/rcx, field list in r8/r9). A remote step wrapped in a one-step History goes through it, so every field of the MultiEdit is built by the game's own code."
+note = "The game's History deserializer from a serde_json::Value (arguments: return slot, &Value, struct name \"History\" and its length, field list and its length). A remote step wrapped in a one-step History goes through it, so every field of the MultiEdit is built by the game's own code."

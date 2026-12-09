@@ -14,5 +14,6 @@ sha2.workspace = true
 thiserror.workspace = true
 object.workspace = true
 memmap2.workspace = true
+pdb.workspace = true
 rustc-demangle.workspace = true
 iced-x86.workspace = true

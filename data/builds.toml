@@ -24,3 +24,15 @@ symbols = "symtab"
 status = "in-analysis"
 checked = "2026-12-10"
 note = "Ships .symtab and line-tables-only DWARF (names and inlining, no types)."
+
+[[build]]
+steam_build_id = 25804425
+platform = "windows-x86_64"
+depot = 2198151
+exe = "tiny-glade.exe"
+exe_sha256 = "4627ec9f9a8abe03dd30751f6a8e22868e0dfddf9f40029a1b848a3773495fe5"
+rustc = "1.95.0 (59807616e1fa2540724bfbac14d7976d7e4a3860), LLVM 22.1.2, x86_64-pc-windows-msvc"
+symbols = "pdb"
+status = "in-analysis"
+checked = "2026-12-10"
+note = "Ships tiny_glade.pdb (310 MB): every hook resolves by name (public symbols plus module procedures). History layout read from nuke_future_states: same offsets as Linux. Same Cargo.lock as the Linux build."

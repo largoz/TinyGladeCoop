@@ -73,7 +73,9 @@ pub struct CallSiteSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgStrRule {
-    pub reg: String,
+    /// Argument position, 0-based, counting a hidden return pointer as argument 0 (the
+    /// same position names a register on Linux and a register or stack slot on Windows).
+    pub arg: usize,
     pub prefix: String,
 }
 
