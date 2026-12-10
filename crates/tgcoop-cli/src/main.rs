@@ -167,6 +167,8 @@ enum AgentAction {
     Key { key: String },
     /// Tests: left-click the game window at x, y (window coordinates)
     Click { x: i32, y: i32 },
+    /// Tests: press the left button at x1, y1, move to x2, y2 and release there
+    Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
 }
 
 #[derive(Subcommand)]
@@ -230,6 +232,12 @@ enum AnalyzeCommand {
         #[arg(long, default_value_t = 0)]
         index: usize,
     },
+    /// The field a function increments in place, as a counter (load, +1, store back)
+    Counter {
+        exe: PathBuf,
+        /// Exact demangled name of the function
+        function: String,
+    },
 }
 
 fn main() {
@@ -254,6 +262,10 @@ fn main() {
         Command::Analyze(AnalyzeCommand::Calls { exe, function, index }) => (
             "tgcoop.analyze.calls.v1",
             commands::analyze_calls(&exe, &function, index),
+        ),
+        Command::Analyze(AnalyzeCommand::Counter { exe, function }) => (
+            "tgcoop.analyze.counter.v1",
+            commands::analyze_counter(&exe, &function),
         ),
         Command::Testbed(TestbedCommand::Create { name, game_dir, root }) => (
             "tgcoop.testbed.create.v1",
@@ -353,6 +365,10 @@ fn main() {
                 AgentAction::Click { x, y } => {
                     extra = serde_json::json!({ "x": x, "y": y });
                     ("click", None, false, false, None)
+                }
+                AgentAction::Drag { x1, y1, x2, y2 } => {
+                    extra = serde_json::json!({ "x1": x1, "y1": y1, "x2": x2, "y2": y2 });
+                    ("drag", None, false, false, None)
                 }
             };
             (

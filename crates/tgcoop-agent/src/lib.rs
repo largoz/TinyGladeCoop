@@ -26,6 +26,7 @@ pub mod log;
 pub mod net;
 pub mod steam;
 pub mod ui;
+pub mod walls;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -171,6 +172,21 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let add_edit = point(&a, &hooks, "save.add_history_edit", bias)?;
     let process = point(&a, &hooks, "history.process", bias)?;
     let nuke = point(&a, &hooks, "history.nuke_future_states", bias)?;
+    let new_wall = point(&a, &hooks, "walls.new_wall", bias)?;
+    let new_wall_with_id = point(&a, &hooks, "walls.new_wall_with_id", bias)?;
+    // The wall id counter's offset, from new_wall's own code.
+    let counter_offset = {
+        let h = hooks.iter().find(|h| h.id == "walls.new_wall").ok_or("walls.new_wall is not in the catalog")?;
+        let HookStatus::Resolved { addr, size } = h.status else {
+            return Err("walls.new_wall not resolved".into());
+        };
+        let code = a.bytes_at(addr, size as usize).ok_or("walls.new_wall: no code in the file")?;
+        let offset = analysis::incremented_field(code, addr).map_err(|e| format!("walls.new_wall: {e}"))?;
+        usize::try_from(offset)
+            .ok()
+            .filter(|o| (1..0x1000).contains(o))
+            .ok_or_else(|| format!("walls.new_wall: unlikely counter offset {offset:#x}"))?
+    };
     // The menu's Invite button: optional, all or nothing.
     let ui_points: Result<Vec<Point>, String> = [
         "ui.main_menu_buttons",
@@ -189,6 +205,8 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         ("save.add_history_edit", &add_edit),
         ("history.process", &process),
         ("history.nuke_future_states", &nuke),
+        ("walls.new_wall", &new_wall),
+        ("walls.new_wall_with_id", &new_wall_with_id),
     ] {
         verify(id, p, module.clone())?;
     }
@@ -241,8 +259,17 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         let h = InlineHook::install(process.addr, history::entry_address(), Some(process.size))
             .map_err(|e| format!("history.process: {e}"))?;
         history::set_trampoline(h.trampoline());
+
+        let with_id = InlineHook::install(new_wall_with_id.addr, walls::new_wall_with_id_entry(), Some(new_wall_with_id.size))
+            .map_err(|e| format!("walls.new_wall_with_id: {e}"))?;
+        let next = InlineHook::install(new_wall.addr, walls::new_wall_entry(), Some(new_wall.size))
+            .map_err(|e| format!("walls.new_wall: {e}"))?;
+        walls::set_hooks(next.trampoline(), with_id.trampoline(), counter_offset);
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
+    log::line(&format!(
+        "hooks installed: walls.new_wall, walls.new_wall_with_id (wall id counter at +{counter_offset:#x})"
+    ));
     // SAFETY: as above (before the game runs).
     match unsafe { install_invite_button(&ui_points) } {
         Ok(()) => log::line("hook installed: ui.main_menu_buttons (the menu's Invite button)"),

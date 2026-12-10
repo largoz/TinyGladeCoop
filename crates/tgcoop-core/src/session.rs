@@ -130,6 +130,11 @@ impl Host {
         self.blocked.insert(from, false);
     }
 
+    /// A player left (or came back as a new player: their game restarted).
+    pub fn leave(&mut self, player: PlayerId) {
+        self.blocked.remove(&player);
+    }
+
     fn order(&mut self, origin: PlayerId, origin_seq: u64, entry: Entry) -> Msg {
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -209,6 +214,12 @@ impl Client {
 
     fn ordered(&mut self, seq: u64, origin: PlayerId, origin_seq: u64, entry: Entry) -> Vec<Effect> {
         if self.diverged {
+            return Vec::new();
+        }
+        // Before the Welcome nothing is ours: the host sends the Welcome and the backlog
+        // after it together, so an entry ahead of them was broadcast to this player's
+        // earlier membership (its game crashed or restarted, and the host did not know yet).
+        if self.me.is_none() {
             return Vec::new();
         }
         if seq != self.expected_seq {
@@ -414,6 +425,32 @@ mod tests {
         let all: Vec<Effect> =
             host.admit(3, &resume(0), "h").unwrap().into_iter().flat_map(|m| fresh.received(m)).collect();
         assert_eq!(applied(&all), vec![step(1), step(2), undo(), step(3)]);
+    }
+
+    #[test]
+    fn entries_meant_for_an_earlier_membership_are_ignored_until_the_welcome() {
+        // The player's game crashed; the host still broadcasts to its old membership, and
+        // the restarted game hears those entries before it is welcomed again.
+        let mut host = Host::new("s");
+        let mut old = welcomed(1, host.next_seq());
+        for i in 1..=6 {
+            deliver(&mut old, &host.local(step(i)));
+        }
+        let mut again = Client::new();
+        let stale = host.local(step(7));
+        assert!(applied(&deliver(&mut again, &stale)).is_empty(), "not ours yet");
+        assert!(!again.diverged(), "an entry before the Welcome is not a divergence");
+        host.leave(1);
+        let msgs = host.admit(2, &resume(host.next_seq()), "h").unwrap();
+        let fx: Vec<Effect> = msgs.into_iter().flat_map(|m| again.received(m)).collect();
+        assert!(applied(&fx).is_empty());
+        assert_eq!(applied(&deliver(&mut again, &host.local(step(8)))), vec![step(8)]);
+        assert!(!again.diverged());
+        // Control: after the Welcome a gap still is a divergence.
+        let _ = host.local(step(9));
+        let skipped = host.local(step(10));
+        let _ = deliver(&mut again, &skipped);
+        assert!(again.diverged(), "entry 9 was never delivered");
     }
 
     #[test]

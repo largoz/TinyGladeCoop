@@ -152,24 +152,57 @@ pub fn key_tap(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn motion(s: &Sdl, w: u32, (x, y): (i32, i32), (dx, dy): (i32, i32), left_down: bool) -> Result<(), String> {
+    let mut e = Event::new(SDL_MOUSEMOTION, w);
+    e.put_u32(16, u32::from(left_down)); // state: SDL_BUTTON_LMASK while the button is down
+    e.put_u32(20, x as u32);
+    e.put_u32(24, y as u32);
+    e.put_u32(28, dx as u32);
+    e.put_u32(32, dy as u32);
+    push(s, e)
+}
+
+fn button(s: &Sdl, w: u32, (x, y): (i32, i32), down: bool) -> Result<(), String> {
+    let mut e = Event::new(if down { SDL_MOUSEBUTTONDOWN } else { SDL_MOUSEBUTTONUP }, w);
+    e.0[16] = SDL_BUTTON_LEFT;
+    e.0[17] = u8::from(down);
+    e.0[18] = 1;
+    e.put_u32(20, x as u32);
+    e.put_u32(24, y as u32);
+    push(s, e)
+}
+
 /// Moves the mouse to (x, y) in the window and clicks the left button there.
 pub fn click(x: i32, y: i32) -> Result<(), String> {
     let s = sdl()?;
     let w = window(&s)?;
-    let mut motion = Event::new(SDL_MOUSEMOTION, w);
-    motion.put_u32(20, x as u32);
-    motion.put_u32(24, y as u32);
-    push(&s, motion)?;
+    motion(&s, w, (x, y), (0, 0), false)?;
     std::thread::sleep(STEP);
-    for (kind, state) in [(SDL_MOUSEBUTTONDOWN, 1u8), (SDL_MOUSEBUTTONUP, 0u8)] {
-        let mut e = Event::new(kind, w);
-        e.0[16] = SDL_BUTTON_LEFT;
-        e.0[17] = state;
-        e.0[18] = 1;
-        e.put_u32(20, x as u32);
-        e.put_u32(24, y as u32);
-        push(&s, e)?;
+    for down in [true, false] {
+        button(&s, w, (x, y), down)?;
         std::thread::sleep(STEP);
     }
+    Ok(())
+}
+
+/// Presses the left button at `from`, moves to `to` in small steps, releases it there.
+pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
+    const STEPS: i32 = 20;
+    let s = sdl()?;
+    let w = window(&s)?;
+    motion(&s, w, from, (0, 0), false)?;
+    std::thread::sleep(STEP);
+    button(&s, w, from, true)?;
+    std::thread::sleep(STEP);
+    let mut last = from;
+    for i in 1..=STEPS {
+        let at = (from.0 + (to.0 - from.0) * i / STEPS, from.1 + (to.1 - from.1) * i / STEPS);
+        motion(&s, w, at, (at.0 - last.0, at.1 - last.1), true)?;
+        last = at;
+        std::thread::sleep(STEP / 2);
+    }
+    std::thread::sleep(STEP);
+    button(&s, w, to, false)?;
+    std::thread::sleep(STEP);
     Ok(())
 }

@@ -36,6 +36,56 @@ pub enum AnalysisError {
     Pdb(String),
 }
 
+/// The field a function increments in place, as a counter: `mov r, qword [b + d]`, then
+/// `inc r` (or `add r, 1`), then `mov qword [b + d], r`. Returns `d`, when the function
+/// increments exactly one such field (none, or two different ones, is an error).
+///
+/// Used for the game's wall id counter: `InnerWalls::new_wall` takes the next id this way.
+pub fn incremented_field(code: &[u8], ip: u64) -> Result<i64, String> {
+    use iced_x86::{Code, OpKind, Register};
+    let mut decoder = Decoder::with_ip(64, code, ip, DecoderOptions::NONE);
+    let instrs: Vec<Instruction> = decoder.iter().collect();
+    let load = |i: &Instruction| -> Option<(Register, Register, u64)> {
+        (i.code() == Code::Mov_r64_rm64
+            && i.op1_kind() == OpKind::Memory
+            && i.memory_index() == Register::None
+            && i.memory_base() != Register::RIP)
+            .then(|| (i.op0_register(), i.memory_base(), i.memory_displacement64()))
+    };
+    let increments = |i: &Instruction, r: Register| -> bool {
+        (i.code() == Code::Inc_rm64 && i.op0_kind() == OpKind::Register && i.op0_register() == r)
+            || (matches!(i.code(), Code::Add_rm64_imm8 | Code::Add_rm64_imm32)
+                && i.op0_kind() == OpKind::Register
+                && i.op0_register() == r
+                && i.immediate64() == 1)
+    };
+    let stores = |i: &Instruction, r: Register, base: Register, disp: u64| -> bool {
+        i.code() == Code::Mov_rm64_r64
+            && i.op0_kind() == OpKind::Memory
+            && i.memory_base() == base
+            && i.memory_index() == Register::None
+            && i.memory_displacement64() == disp
+            && i.op1_register() == r
+    };
+    let mut found: Vec<i64> = Vec::new();
+    for w in instrs.windows(3) {
+        if let Some((r, base, disp)) = load(&w[0])
+            && increments(&w[1], r)
+            && stores(&w[2], r, base, disp)
+        {
+            let d = disp as i64;
+            if !found.contains(&d) {
+                found.push(d);
+            }
+        }
+    }
+    match found.as_slice() {
+        [d] => Ok(*d),
+        [] => Err("no field is incremented in place".into()),
+        many => Err(format!("several fields are incremented in place: {many:x?}")),
+    }
+}
+
 /// Maps a file read-only. The map must outlive the [`Analysis`] built on it.
 pub fn map_file(path: &Path) -> Result<memmap2::Mmap, AnalysisError> {
     let open_err = |source| AnalysisError::Open {
@@ -821,6 +871,54 @@ mod tests {
             required: true,
             note: String::new(),
         }
+    }
+
+    // `InnerWalls::new_wall`'s counter increment, as the two builds of 25804425 hold it
+    // (objdump of the Linux executable at 0x20527bb and the Windows one at 0x140b0ec95).
+    const LINUX_INC: [u8; 17] = [
+        0x4c, 0x8b, 0xb7, 0xc0, 0, 0, 0, // mov r14, [rdi+0xc0]
+        0x49, 0xff, 0xc6, // inc r14
+        0x4c, 0x89, 0xb7, 0xc0, 0, 0, 0, // mov [rdi+0xc0], r14
+    ];
+    const WINDOWS_INC: [u8; 17] = [
+        0x48, 0x8b, 0xb7, 0xc0, 0, 0, 0, // mov rsi, [rdi+0xc0]
+        0x48, 0xff, 0xc6, // inc rsi
+        0x48, 0x89, 0xb7, 0xc0, 0, 0, 0, // mov [rdi+0xc0], rsi
+    ];
+    const NOP: u8 = 0x90;
+
+    #[test]
+    fn the_wall_counter_is_found_in_both_builds() {
+        for bytes in [&LINUX_INC[..], &WINDOWS_INC[..]] {
+            let mut code = vec![NOP, NOP];
+            code.extend_from_slice(bytes);
+            code.push(0xc3);
+            assert_eq!(incremented_field(&code, 0x1000), Ok(0xc0));
+        }
+    }
+
+    #[test]
+    fn a_counter_needs_load_increment_and_store_of_one_field() {
+        // Stored to another field: not a counter.
+        let mut other = LINUX_INC;
+        other[13] = 0xc8;
+        assert!(incremented_field(&other, 0).is_err());
+        // Something between the increment and the store: not the pattern.
+        let mut gap = LINUX_INC[..10].to_vec();
+        gap.push(NOP);
+        gap.extend_from_slice(&LINUX_INC[10..]);
+        assert!(incremented_field(&gap, 0).is_err());
+        // Two different counters: ambiguous.
+        let mut two = LINUX_INC.to_vec();
+        let mut second = LINUX_INC;
+        second[3] = 0xc8;
+        second[13] = 0xc8;
+        two.extend_from_slice(&second);
+        let e = incremented_field(&two, 0).unwrap_err();
+        assert!(e.contains("several"), "{e}");
+        // The same counter twice is still one field.
+        let twice = [LINUX_INC, LINUX_INC].concat();
+        assert_eq!(incremented_field(&twice, 0), Ok(0xc0));
     }
 
     #[test]

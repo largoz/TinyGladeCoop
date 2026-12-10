@@ -12,6 +12,7 @@
 //! {"token": "...", "cmd": "invite"}                                       (Steam overlay invite dialog)
 //! {"token": "...", "cmd": "key", "key": "escape"}                         (tests: a key press)
 //! {"token": "...", "cmd": "click", "x": 640, "y": 360}                    (tests: a left click)
+//! {"token": "...", "cmd": "drag", "x1": 600, "y1": 400, "x2": 700, "y2": 400} (tests: a drag)
 //! ```
 //!
 //! `apply` without `as_local` treats the step as a peer's (applied, not sent on); with
@@ -253,6 +254,16 @@ fn dispatch(req: &Value) -> Value {
                 _ => json!({"ok": false, "error": "click needs \"x\" and \"y\""}),
             };
         }
+        Some("drag") => {
+            let at = |k: &str| req.get(k).and_then(Value::as_i64).map(|v| v as i32);
+            return match (at("x1"), at("y1"), at("x2"), at("y2")) {
+                (Some(x1), Some(y1), Some(x2), Some(y2)) => match crate::input::drag((x1, y1), (x2, y2)) {
+                    Ok(()) => json!({"ok": true, "data": {"dragged": [[x1, y1], [x2, y2]]}}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+                _ => json!({"ok": false, "error": "drag needs \"x1\", \"y1\", \"x2\" and \"y2\""}),
+            };
+        }
         Some("invite") => {
             return match crate::steam::open_invite_dialog() {
                 Ok(()) => json!({"ok": true, "data": {"invite_dialog": "opened in the game (Steam overlay)"}}),
@@ -299,6 +310,7 @@ fn status() -> Value {
         "queued": QUEUE.lock().unwrap().len(),
         "net": net::status(),
         "video_driver": crate::input::video_driver(),
+        "walls": crate::walls::status(),
         "invite_button": crate::ui::status(),
     })
 }

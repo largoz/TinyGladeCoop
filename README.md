@@ -45,10 +45,11 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | `tgcoop doctor`, `analyze` | Work on build 25804425, Linux and Windows executables |
 | Agent in the game, Linux | Works: hooks installed before `main`; steps, undo and redo seen on the game's history thread and replayed on the others |
 | Joining a glade | Works on Linux (direct connection, two copies of the game): copy sent, installed, game restarted into it, session resumed; then undo, redo and new steps from both sides arrive, and both saved chains are equal step for step (`tools/join-test.sh`) |
-| Steam invites and P2P | Written: rich presence `connect`, the invite callback, `ISteamNetworkingMessages`. Steam start-up and the callback hook checked on Linux; a connection between two Steam accounts **not tested yet** (needs two accounts) |
-| Windows | Agent injected and hooks installed in the real game (laptop, 2026-12-10); the game itself could not start there (old graphics driver), so nothing past the hooks is tested on Windows yet |
+| Steam invites and P2P | Works between two Steam accounts (first live game, 2026-12-10, Linux and Windows, each side hosting once): invite, glade copy, restart into it, live session, steps both ways |
+| Windows | Works in a player's real game (2026-12-10): hooks, Steam, the Invite button, hosting and joining |
 | Undo/redo of the player | Taken from the edit chain itself; tested with simulated input (`--as-player`), not yet with a real keyboard |
-| Invite button in the game's menu | Works on Linux (test copy): button under Load in the game's language (all 15), opens Steam's invite dialog; not yet seen on Windows |
+| Invite button in the game's menu | Works on Linux and Windows: button under Load in the game's language (all 15), opens Steam's invite dialog |
+| Fixed in 0.3.2 | A joiner's game panicked when it changed a wall another player had just built (wall id counter, see docs/DESIGN.md "Wall ids"); rejoining after a crash was ignored by the host |
 
 ## Command line
 
@@ -57,6 +58,7 @@ tgcoop doctor [--game-dir <folder>]          find the game, identify the build, 
 tgcoop analyze hooks <exe>                   resolve every hook point of data/hooks.toml
 tgcoop analyze symbols <exe> <text>          search the executable's symbols
 tgcoop analyze calls <exe> <function>        list the calls a function makes
+tgcoop analyze counter <exe> <function>      the field a function increments in place
 tgcoop testbed create|list|remove <name>     isolated copies of the game for tests
 tgcoop launch --testbed <name> [--wait]      start a testbed's game with the agent
 tgcoop stop --testbed <name>                 stop it

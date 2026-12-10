@@ -143,6 +143,27 @@ types also follows from compiling the same versions with the same rustc.
 - **Direct TCP:** LAN, VPN and the automated tests on one machine.
 - **Build check:** peers must report the same Steam build id of the game.
 
+## Wall ids (0.3.2)
+
+A player's tools take a new wall id from `InnerWalls::new_wall`: a counter field of
+`InnerWalls` (+0xc0 in build 25804425 on both platforms), plus one. Replay (undo, redo,
+loading, and every step applied from another player) creates walls through
+`InnerWalls::new_wall_with_id` with the id the step holds and leaves the counter alone;
+only loading from a snapshot (`init_game_state_from_snapshot` -> `InnerWalls::load_state`)
+sets it, to the highest id loaded. So after another player's new wall the counter is
+behind, and the next local wall (drawing one, or moving one: the tools rebuild it under a
+new id) reuses an id. The game panics: `publish_public_wall_state.rs:200 assertion failed:
+!is_adding` (seen 2026-12-10, a joiner moved the tower the host had just built), or
+`Duplicate wall id` in `inner_walls`.
+
+The agent hooks both functions with register-preserving entry stubs: `new_wall_with_id`
+records the highest id replayed, and before `new_wall` runs the counter is raised to it.
+The counter's offset is read from `new_wall`'s own code (`analysis::incremented_field`:
+load, +1, store back; `tgcoop analyze counter`). Both hooks are required. Checked on a
+test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 panics with
+the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
+`TreeStorage::insert` raises its own counter.
+
 ## Plan
 
 - ~~An **Invite** button in the game's main menu~~: done (0.3). The agent hooks the closure

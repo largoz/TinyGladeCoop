@@ -570,6 +570,24 @@ pub fn analyze_callers(exe: &Path, function: &str) -> Result<Report, CliError> {
 }
 
 /// `tgcoop analyze calls <exe> <function>`
+/// `tgcoop analyze counter`: the field a function increments in place (the agent reads the
+/// game's wall id counter this way from `InnerWalls::new_wall`).
+pub fn analyze_counter(exe: &Path, function: &str) -> Result<Report, CliError> {
+    let map = map(exe)?;
+    let a = open(&map, exe)?;
+    let syms = a.lookup(function);
+    let [sym] = syms.as_slice() else {
+        return Err(CliError::new("not-found", format!("`{function}` has {} symbol(s), not one", syms.len())));
+    };
+    let code = a.bytes_of(sym).ok_or_else(|| CliError::new("no-code", "no code in the file for this symbol"))?;
+    let offset = analysis::incremented_field(code, sym.addr).map_err(|e| CliError::new("no-counter", e))?;
+    Ok(Report::new(
+        "tgcoop.analyze.counter.v1",
+        serde_json::json!({ "function": sym, "offset": offset }),
+        format!("{} at {}: increments the field at +{offset:#x}\n", sym.name, hex(sym.addr)),
+    ))
+}
+
 pub fn analyze_calls(exe: &Path, function: &str, index: usize) -> Result<Report, CliError> {
     let map = map(exe)?;
     let a = open(&map, exe)?;

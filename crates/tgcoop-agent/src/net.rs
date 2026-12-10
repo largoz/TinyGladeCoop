@@ -320,7 +320,15 @@ fn on_message(key: Key, link: Link, msg: Msg) {
 }
 
 fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
-    let player = h.players.iter().find(|(_, p)| p.key == key).map(|(id, _)| *id);
+    let mut player = h.players.iter().find(|(_, p)| p.key == key).map(|(id, _)| *id);
+    // A Hello from someone already in the session: their game restarted (a crash, or they
+    // closed it) and they join again. The old membership ends; this one starts fresh.
+    if let (Some(id), Msg::Hello { name, .. }) = (player, &msg) {
+        log::line(&format!("player {id} ({name}) is back: their game restarted; ending the old membership"));
+        h.players.remove(&id);
+        h.session.leave(id);
+        player = None;
+    }
     match (player, msg) {
         (None, Msg::Hello { protocol, build: theirs, name, resume, .. }) => {
             if let Err(reason) = proto::check_hello(protocol, &theirs, &build()) {

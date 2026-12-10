@@ -44,6 +44,20 @@ required = true
 note = "Bevy system that turns history commands (undo, redo, replay) into replay commands."
 
 [[hook]]
+id = "walls.new_wall"
+symbol = "country_core::resources::walls::inner_walls::InnerWalls::new_wall"
+role = "apply"
+required = true
+note = "A player's tools (draw, circle, rectangle, split, merge, eraser) get a new wall id here: the counter at a field of InnerWalls, +1 (+0xc0 in build 25804425, both platforms; the agent reads the offset from this function's code). Replayed and applied steps do not move that counter, so after another player's wall it is behind, and the next local wall reuses an id: the game panics (publish_public_wall_state.rs:200 `!is_adding`, inner_walls `Duplicate wall id`). The agent raises the counter before this runs."
+
+[[hook]]
+id = "walls.new_wall_with_id"
+symbol = "country_core::resources::walls::inner_walls::InnerWalls::new_wall_with_id"
+role = "apply"
+required = true
+note = "Replay (undo, redo, loading, applied steps) creates a wall with the id its step holds (args: InnerWalls, id). The agent records the highest id seen, for walls.new_wall."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"
