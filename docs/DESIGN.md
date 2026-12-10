@@ -219,7 +219,7 @@ the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees ne
   exist yet between two runs (seen every frame), so the entry is there only while the
   decorator exists.
 - Test copy, the player holds a window over a wall while a remote window arrives on it:
-  0.3.5 panicked in 1 of 1 runs; 0.3.6 in 2 of 17. Every remaining panic names the remote
+  0.3.5 panicked in 1 of 1 runs; 0.3.6 in 2 of 18. Every remaining panic names the remote
   window ~200 frames after it arrived, at the moment the player places their own window
   next to it: the placement drops the neighbour's entry for a moment, and only a remote
   decorator lacks the data the game's own keep from their preview. **Not fixed.**
