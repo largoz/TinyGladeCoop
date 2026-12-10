@@ -79,6 +79,20 @@ required = false
 note = "A Bevy system the game runs only while it is paused (its code has no check of its own). While the agent sees it run, other players' entries wait: applied in a paused game, their building sounds glitch (owner, 2026-12-10)."
 
 [[hook]]
+id = "commander.update"
+symbol = "country_core::meta_commander::commander_update"
+role = "frame"
+required = false
+note = "The game's script runner (--mc) as a Bevy system, every frame, first argument ResMut<MetaCommander>: a VecDeque of 48-byte commands (LoadSession, WaitFrames...) at its start. The agent reads (and will add to) the queue here: loading a received glade without restarting the game."
+
+[[hook]]
+id = "decorators.transient_id"
+symbol = "country_core::resources::walls::decorator::TransientDecoratorIdGen::generate"
+role = "frame"
+required = false
+note = "The decorator placement tool (ui_place_decorator) takes a transient id here for the preview under the cursor. A remote decorator change on a wall that holds such a preview panics (decorator_edit.rs:183 'capture a DecoratorHistoryState of a preview')."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"

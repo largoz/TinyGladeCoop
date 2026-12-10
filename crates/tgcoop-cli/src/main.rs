@@ -183,6 +183,10 @@ enum AgentAction {
     },
     /// Tests: press the left button at x1, y1, move to x2, y2 and release there
     Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
+    /// Open a glade (its folder name) without restarting the game
+    Load { glade: String },
+    /// Tests: move the mouse to x, y without a button
+    Hover { x: i32, y: i32 },
 }
 
 #[derive(Subcommand)]
@@ -380,6 +384,14 @@ fn main() {
                 AgentAction::Click { x, y, right } => {
                     extra = serde_json::json!({ "x": x, "y": y, "right": right });
                     ("click", None, false, false, None)
+                }
+                AgentAction::Hover { x, y } => {
+                    extra = serde_json::json!({ "x": x, "y": y });
+                    ("hover", None, false, false, None)
+                }
+                AgentAction::Load { glade } => {
+                    extra = serde_json::json!({ "glade": glade });
+                    ("load", None, false, false, None)
                 }
                 AgentAction::Drag { x1, y1, x2, y2 } => {
                     extra = serde_json::json!({ "x1": x1, "y1": y1, "x2": x2, "y2": y2 });

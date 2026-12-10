@@ -78,6 +78,7 @@ struct Api {
     steam_utils: unsafe extern "C" fn() -> Iface,
     overlay_enabled: unsafe extern "C" fn(Iface) -> bool,
     real_next_callback: usize,
+    real_shutdown: usize,
 }
 
 // SAFETY: plain function pointers into the Steam API library, which is thread-safe for
@@ -159,6 +160,7 @@ fn resolve() -> Option<Api> {
         steam_utils: f!("SteamAPI_SteamUtils_v010"),
         overlay_enabled: f!("SteamAPI_ISteamUtils_IsOverlayEnabled"),
         real_next_callback: lookup(tgcoop_core::analysis::STEAM_CALLBACK_IMPORT),
+        real_shutdown: lookup(SHUTDOWN_IMPORT),
     })
 }
 
@@ -185,6 +187,7 @@ pub(crate) fn try_init(slot: Option<usize>) -> bool {
         Some(slot) => watch_callbacks(api, slot),
         None => log::line("Steam: no import slot for callbacks: invites cannot be received (join by id still works)"),
     }
+    guard_shutdown(api);
     // SAFETY: interfaces are ready (SteamUser is).
     unsafe { (api.init_relay)((api.utils)()) };
     READY.store(true, Ordering::Release);
@@ -215,6 +218,50 @@ fn watch_callbacks(api: &Api, slot: usize) {
     match unsafe { tgcoop_hook::swap_import(slot, next_callback as unsafe extern "C" fn(i32, *mut CallbackMsg) -> bool as usize) } {
         Ok(_) => log::line("Steam: watching the game's Steam callbacks (invites, session requests)"),
         Err(e) => log::line(&format!("Steam: could not watch callbacks: {e}")),
+    }
+}
+
+/// The Steam API function the game calls when it quits.
+pub const SHUTDOWN_IMPORT: &str = "SteamAPI_Shutdown";
+static SHUTDOWN_SLOT: AtomicUsize = AtomicUsize::new(0);
+static REAL_SHUTDOWN: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn set_shutdown_slot(slot: Option<usize>) {
+    SHUTDOWN_SLOT.store(slot.unwrap_or(0), Ordering::SeqCst);
+}
+
+/// The agent's threads call Steam (its network loop every few milliseconds); once the game
+/// has shut Steam down such a call can bring the process down on its way out (a crash
+/// after "Shutdown complete", 2026-12-10). The game's import of SteamAPI_Shutdown is
+/// pointed at [`shutdown_guard`], which stops the agent's Steam use first.
+fn guard_shutdown(api: &Api) {
+    let slot = SHUTDOWN_SLOT.load(Ordering::SeqCst);
+    if slot == 0 || api.real_shutdown == 0 {
+        return log::line("Steam: SteamAPI_Shutdown is not guarded (no import slot)");
+    }
+    // SAFETY: the game's import slot for SteamAPI_Shutdown (from its import tables plus the
+    // load bias), bound by the loader.
+    let current = unsafe { (slot as *const usize).read_volatile() };
+    if current != api.real_shutdown {
+        return log::line(&format!("Steam: the SteamAPI_Shutdown slot holds {current:#x}, not the API function: not touched"));
+    }
+    REAL_SHUTDOWN.store(api.real_shutdown, Ordering::SeqCst);
+    // SAFETY: same signature (no arguments, no result); one aligned store.
+    if let Err(e) = unsafe { tgcoop_hook::swap_import(slot, shutdown_guard as unsafe extern "C" fn() as usize) } {
+        log::line(&format!("Steam: could not guard SteamAPI_Shutdown: {e}"));
+    }
+}
+
+/// Stands in for `SteamAPI_Shutdown()`: the agent stops calling Steam (and waits for a call
+/// in flight), then Steam shuts down.
+unsafe extern "C" fn shutdown_guard() {
+    READY.store(false, Ordering::Release);
+    drop(CALLS.lock());
+    let real = REAL_SHUTDOWN.load(Ordering::SeqCst);
+    if real != 0 {
+        // SAFETY: the Steam API function the slot pointed to.
+        let real: unsafe extern "C" fn() = unsafe { std::mem::transmute(real) };
+        unsafe { real() };
     }
 }
 

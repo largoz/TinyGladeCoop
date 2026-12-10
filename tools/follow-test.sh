@@ -6,7 +6,7 @@
 # t1 hosts, t2 joins (copy, restart, live). Then t1's player loads another of its glades
 # through the game's own menu (Escape, Load, the glade to the right, open). The session
 # must move: t2 is told, keeps the glade it was in (saved), receives a copy of the new one,
-# restarts into it and is live again; the next history change on t1 reaches t2. Last, t2
+# opens it (without restarting the game) and is live again; the next history change on t1 reaches t2. Last, t2
 # loads another glade itself and must leave the session (the host is told).
 #
 # Menu positions are window coordinates of a 1280x720 headless KWin (the game's own UI).
@@ -84,7 +84,9 @@ wait_log t1 'apply self-test passed' 240 || say "t1 did not start"
 start t2 --join "127.0.0.1:$PORT" --name Friend
 wait_log t2 'session is live|refused|DIVERGED' 600
 check "t2 joined the host's glade" "$(grep -c 'session is live' "$R/t2/agent.log")" "1"
+check "t2 opened the copy without a restart" "$(grep -c 'opening it (no restart)' "$R/t2/agent.log")" "1"
 first_copy=$(open_glade t2)
+t2_pid=$(cat "$R/t2/pid")
 sleep 3
 
 # The host loads another glade.
@@ -99,6 +101,7 @@ check "t2 was told to follow" "$(grep -c 'opened another glade: following' "$R/t
 wait_log t2 'session is live' 300 2
 check "t2 is live again, in a new copy" "$(grep -c 'session is live' "$R/t2/agent.log")" "2"
 second_copy=$(open_glade t2)
+check "t2 followed without a restart" "$(kill -0 "$t2_pid" 2>/dev/null && [ "$(cat "$R/t2/pid")" = "$t2_pid" ] && grep -c 'opening it (no restart)' "$R/t2/agent.log")" "2"
 check "t2 opened a different copy" "$([ "$second_copy" != "$first_copy" ] && echo yes)" "yes"
 SAVES="$R/t2/home/.local/share/Tiny Glade/Steam"
 check "t2 kept the first copy" "$(find "$SAVES" -mindepth 3 -maxdepth 3 -type d -path "*/saves/$first_copy" | wc -l)" "1"

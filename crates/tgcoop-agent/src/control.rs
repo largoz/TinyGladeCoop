@@ -274,6 +274,23 @@ fn dispatch(req: &Value) -> Value {
                 _ => json!({"ok": false, "error": "drag needs \"x1\", \"y1\", \"x2\" and \"y2\""}),
             };
         }
+        Some("hover") => {
+            let at = |k: &str| req.get(k).and_then(Value::as_i64).map(|v| v as i32);
+            return match (at("x"), at("y")) {
+                (Some(x), Some(y)) => match crate::input::hover(x, y) {
+                    Ok(()) => json!({"ok": true, "data": {"hovered": [x, y]}}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+                _ => json!({"ok": false, "error": "hover needs \"x\" and \"y\""}),
+            };
+        }
+        Some("load") => {
+            let glade = req.get("glade").and_then(Value::as_str).unwrap_or_default().to_owned();
+            return match crate::commander::request_load(&glade) {
+                Ok(()) => json!({"ok": true, "data": {"load": glade}}),
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+        }
         Some("invite") => {
             return match crate::steam::open_invite_dialog() {
                 Ok(()) => json!({"ok": true, "data": {"invite_dialog": "opened in the game (Steam overlay)"}}),
@@ -322,6 +339,8 @@ fn status() -> Value {
         "video_driver": crate::input::video_driver(),
         "walls": crate::walls::status(),
         "decorators": crate::decorators::status(),
+        "commander": crate::commander::dump(),
+        "preview": crate::preview::status(),
         "invite_button": crate::ui::status(),
     })
 }

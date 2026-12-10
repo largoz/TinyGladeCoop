@@ -191,6 +191,18 @@ pub fn click(x: i32, y: i32, right: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves the mouse to (x, y) in small steps from where it last was, without a button.
+pub fn hover(x: i32, y: i32) -> Result<(), String> {
+    let s = sdl()?;
+    let w = window(&s)?;
+    for i in 1..=10 {
+        let at = (x - 10 + i, y);
+        motion(&s, w, at, (1, 0), false)?;
+        std::thread::sleep(STEP / 2);
+    }
+    Ok(())
+}
+
 /// Presses the left button at `from`, moves to `to` in small steps, releases it there.
 pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
     const STEPS: i32 = 20;

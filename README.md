@@ -49,9 +49,10 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Windows | Works in a player's real game (2026-12-10): hooks, Steam, the Invite button, hosting and joining |
 | Undo/redo of the player | Taken from the edit chain itself; tested with simulated input (`--as-player`), not yet with a real keyboard |
 | Invite button in the game's menu | Works on Linux and Windows: button under Load in the game's language (all 15), opens Steam's invite dialog |
+| Fixed in 0.3.5 | Joining and following the host open the glade without restarting the game; other players' steps wait while your game is paused (sound); a player whose host left can be invited again; the agent stops calling Steam before the game shuts it down |
 | Fixed in 0.3.4 | When the host loaded another glade, its steps from there reached the joiner and broke the joiner's copy of the shared glade. Now the session follows the host: the players keep the shared glade, get a copy of the new one and restart into it; a player who loads another glade leaves the session (`tools/follow-test.sh`, two test copies: 12 of 12). Started from Steam, the game now also uses X11 (overlay input) |
 | Fixed in 0.3.3 | A host panicked on a window another player had just placed (decorator subtype not derived yet); an accepted invite with the game closed showed "Invalid Launch Options" |
-| Known, not fixed | A panic when another player's decorator lands on a wall where you are previewing one (decorating the same wall at the same moment); weather and time of day are not shared; sound glitches when the host is paused |
+| Known, not fixed | A panic when another player's decorator lands on a wall where you are previewing one (decorating the same wall at the same moment); weather and time of day are not shared |
 | Fixed in 0.3.2 | A joiner's game panicked when it changed a wall another player had just built (wall id counter, see docs/DESIGN.md "Wall ids"); rejoining after a crash was ignored by the host |
 
 ## Command line

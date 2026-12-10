@@ -124,6 +124,17 @@ types also follows from compiling the same versions with the same rustc.
   `tgcoop` starts the game again with `--mc <script>` whose `LoadSession(id: ...)` opens
   that glade (the game's own start-up script), and the agent resumes: the host welcomes it
   at the copy's point and sends every entry ordered since.
+- **Opening a received glade without a restart (0.3.5):** players took the restart for a
+  crash. The game's script runner (`MetaCommander`, what `--mc` feeds) is a Bevy system,
+  `commander_update(ResMut<MetaCommander>, ...)`, run every frame; its queue is a
+  `VecDeque` of 48-byte commands at the start of the MetaCommander. A test copy started
+  with a probe script showed how the game stores `LoadSession`: tag 0 in the first word,
+  the glade's UUID as 16 raw bytes, then its parameters. The agent adds that command to
+  the queue from a hook on the system's entry (exclusive access) and the game opens the
+  glade as its Load menu does, saving the one it leaves; the agent then says hello with
+  the resume point on the same connection. The restart stays as the fallback (no hook,
+  or `TGCOOP_RESTART_TO_JOIN`). Checked with two test copies: join and follow without a
+  restart, same game process (`tools/follow-test.sh`, 14 of 14).
 - **Gate:** while a session runs, entries are sent and applied only when the session's
   glade is the open one. Which glade is open comes from the game's own log
   (`AsyncSaveCmd::OpenFile(SessionId(..))` / `CloseFile`, read from `game.log`, which
@@ -239,7 +250,20 @@ a preview`); the game clears previews before its own undo/redo. **Not fixed yet.
 - Weather, time of day and fog are not shared yet (resources `TimeOfDay`, `Weather`;
   not in the history).
 - A remote decorator on a wall where the local player previews one panics
-  (`decorator_edit.rs:183`): hold such entries until the preview is gone.
+  (`decorator_edit.rs:183`): hold such entries until the preview is gone. Found so far:
+  the preview flag is `DecoratorInfo+0x58`; the panic comes from
+  `DecoratorStorage::restore_decorators`; the placement tool (`ui_place_decorator`) takes
+  one transient id (`TransientDecoratorIdGen::generate`) when the cursor first reaches a
+  wall (not every frame), so that call alone does not tell when the preview is gone.
+- **Pause (0.3.5):** while the game is paused, other players' entries wait
+  (`pause.camera`: `paused_main_camera_update` runs only while paused; and the pause
+  menu's own column). Checked with two test copies (`tools/pause-test.sh`).
+- **Steam shutdown (0.3.5):** the game's import of `SteamAPI_Shutdown` points at a guard
+  that stops the agent's Steam calls first (a crash after "Shutdown complete" was seen
+  once; not reproduced on test copies, so not proven to be this).
+- **Started from Steam:** `%command%` is Steam's whole chain (`steam-launch-wrapper`,
+  `reaper`, the sniper container's entry point, then the game); `tgcoop steam` still
+  starts the game itself, outside the container. To do: run Steam's chain.
 
 ## Unknowns
 

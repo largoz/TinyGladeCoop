@@ -492,11 +492,25 @@ fn finish_install() {
         None => return,
     };
     let Phase::Installing { files, mut info, .. } = std::mem::replace(&mut c.phase, Phase::Over) else { return };
+    let (key, link) = (c.host_key.clone(), c.host.clone());
     drop(st);
-    match install_and_restart(&root, &files, &mut info) {
-        Ok(()) => {}
-        Err(e) => log::line(&format!("could not join: {e}")),
+    let result = if crate::commander::available() {
+        install_and_open(&root, &files, &mut info).map(|()| begin_client(key, link, info.host_name.clone(), Some(info)))
+    } else {
+        install_and_restart(&root, &files, &mut info)
+    };
+    if let Err(e) = result {
+        log::line(&format!("could not join: {e}"));
     }
+}
+
+/// Installs the host's glade and has the game open it now, with its own LoadSession
+/// command, as its Load menu does: no restart (players took the restart for a crash).
+fn install_and_open(root: &std::path::Path, files: &[(String, Vec<u8>)], info: &mut ResumeInfo) -> Result<(), String> {
+    info.glade = glade::install(root, files)?;
+    crate::commander::request_load(&info.glade)?;
+    log::line(&format!("{}'s glade is installed; opening it (no restart)", info.host_name));
+    Ok(())
 }
 
 fn install_and_restart(root: &std::path::Path, files: &[(String, Vec<u8>)], info: &mut ResumeInfo) -> Result<(), String> {

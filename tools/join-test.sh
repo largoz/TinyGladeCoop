@@ -4,8 +4,8 @@
 #   TGCOOP_TESTBED_ROOT=<folder with testbeds t1, t2> tools/join-test.sh [--running]
 #
 # t1 hosts (its game continues its last glade); t2 joins without that glade: it must
-# receive a copy, install it as a new glade, restart into it (the game's own --mc
-# LoadSession) and resume the session. Then each side changes the history *as the
+# receive a copy, install it as a new glade, open it (the game's own LoadSession command,
+# given while it runs) and resume the session. Then each side changes the history *as the
 # player would* (`--as-player`: the agent's history tracker has to notice the change and
 # send it), and both chains must agree after every change.
 #
@@ -62,8 +62,8 @@ if [ "${1:-}" != "--running" ]; then
   done
 fi
 check "t2 joined and resumed in the host's glade" "$(grep -c 'session is live' "$R/t2/agent.log")" "1"
-check "t2 restarted into a copy of the host's glade" \
-  "$(grep -c 'glade is installed; restarting' "$R/t2/agent.log")" "1"
+check "t2 opened a copy of the host's glade (without a restart)" \
+  "$(grep -c 'glade is installed; opening it (no restart)' "$R/t2/agent.log")" "1"
 
 sed -n 13p "$R/t1/captured-intro.jsonl" > "$S/step13.json"
 sed -n 14p "$R/t1/captured-intro.jsonl" > "$S/step14.json"

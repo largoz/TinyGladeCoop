@@ -17,6 +17,7 @@
 
 pub mod apply;
 pub mod capture;
+pub mod commander;
 pub mod control;
 pub mod decorators;
 pub mod frame;
@@ -26,6 +27,7 @@ pub mod input;
 pub mod log;
 pub mod net;
 pub mod pause;
+pub mod preview;
 pub mod steam;
 pub mod ui;
 pub mod walls;
@@ -180,6 +182,8 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let deco_try_get = point(&a, &hooks, "decorators.try_get_subtype", bias)?;
     // Optional: without it, the pause menu's own hook still tells a pause.
     let paused_camera = point(&a, &hooks, "pause.camera", bias).and_then(|p| verify("pause.camera", &p, module.clone()).map(|()| p));
+    let transient_id = point(&a, &hooks, "decorators.transient_id", bias).and_then(|p| verify("decorators.transient_id", &p, module.clone()).map(|()| p));
+    let commander_update = point(&a, &hooks, "commander.update", bias).and_then(|p| verify("commander.update", &p, module.clone()).map(|()| p));
     // The wall id counter's offset, from new_wall's own code.
     let counter_offset = {
         let h = hooks.iter().find(|h| h.id == "walls.new_wall").ok_or("walls.new_wall is not in the catalog")?;
@@ -239,6 +243,7 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     if steam_slot.is_none() {
         log::line("no import slot for Steam callbacks in this build: invites cannot be received");
     }
+    steam::set_shutdown_slot(a.steam_import_slot(&map, steam::SHUTDOWN_IMPORT).map(|s| bias.wrapping_add(s as usize)));
     apply::set_fns(apply::GameFns {
         history_from_value: bias.wrapping_add(site.target as usize),
         name: bias.wrapping_add(name as usize),
@@ -278,6 +283,20 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
             .map_err(|e| format!("decorators.subtype: {e}"))?;
         decorators::set_hook(sub.trampoline(), deco_try_get.addr);
 
+        match &transient_id {
+            Ok(p) => match InlineHook::install(p.addr, preview::entry_address(), Some(p.size)) {
+                Ok(h) => preview::set_trampoline(h.trampoline()),
+                Err(e) => log::line(&format!("decorators.transient_id not hooked: {e}")),
+            },
+            Err(e) => log::line(&format!("decorators.transient_id not hooked: {e}")),
+        }
+        match &commander_update {
+            Ok(p) => match InlineHook::install(p.addr, commander::entry_address(), Some(p.size)) {
+                Ok(h) => commander::set_trampoline(h.trampoline()),
+                Err(e) => log::line(&format!("commander.update not hooked: {e}")),
+            },
+            Err(e) => log::line(&format!("commander.update not hooked: {e}")),
+        }
         match &paused_camera {
             Ok(p) => match InlineHook::install(p.addr, pause::entry_address(), Some(p.size)) {
                 Ok(h) => pause::set_trampoline(h.trampoline()),
