@@ -131,6 +131,10 @@ pub enum Msg {
     /// Client → host: this player left the session (opened another glade); a new invite
     /// brings them back.
     Bye,
+    /// Client → host: this player is inviting friends into the session (their invites
+    /// name the host): for a while the host accepts players who are not its own friends.
+    /// An older host ignores it (an unknown message).
+    Inviting,
     Ping,
     Pong,
 }
@@ -196,6 +200,7 @@ mod tests {
             Msg::Ordered { seq: 8, origin: 1, origin_seq: 3, entry: Entry::Action { action: HistoryAction::Undo } },
             Msg::Moving { host_name: "h".into() },
             Msg::Bye,
+            Msg::Inviting,
             Msg::Ping,
         ];
         for m in msgs {

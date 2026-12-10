@@ -63,6 +63,14 @@ struct Job {
 }
 
 impl Job {
+    /// A step that places decorators can go once their subtypes are in the game's table.
+    fn decorators_ready(&self) -> bool {
+        match &self.action {
+            Action::Apply(json) => crate::decorators::ready_for(json),
+            _ => true,
+        }
+    }
+
     fn remote(action: Action) -> Self {
         Job { action, forward: false, remote: true, as_player: false, reply: None }
     }
@@ -93,6 +101,7 @@ pub(crate) fn drop_remote_jobs() -> usize {
 
 /// A peer's step, from the network.
 pub(crate) fn enqueue_remote_step(json: Vec<u8>) {
+    crate::decorators::note_remote_step(&json);
     QUEUE.lock().unwrap().push_back(Job::remote(Action::Apply(json)));
 }
 
@@ -135,7 +144,10 @@ pub(crate) fn drain_on_main(history: *mut u8, pending: *mut u8, view: HistoryVie
         let mut queue = QUEUE.lock().unwrap();
         let ready = match queue.front() {
             None => false,
-            Some(j) if j.remote => live,
+            // A step that brings decorators waits until their subtypes are written ahead.
+            Some(j) if j.remote => live && j.decorators_ready(),
+            // A peer's step given by a test (no session): the same wait for its decorators.
+            Some(j) if !j.forward && !j.as_player => j.decorators_ready(),
             Some(_) => true,
         };
         if !ready {
@@ -300,10 +312,15 @@ fn dispatch(req: &Value) -> Value {
         Some("undo") => (Action::History(HistoryAction::Undo), true),
         Some("redo") => (Action::History(HistoryAction::Redo), true),
         Some("apply") => match req.get("step") {
-            Some(step) => (
-                Action::Apply(serde_json::to_vec(step).unwrap_or_default()),
-                req.get("as_local").and_then(Value::as_bool).unwrap_or(false),
-            ),
+            Some(step) => {
+                let json = serde_json::to_vec(step).unwrap_or_default();
+                let as_local = req.get("as_local").and_then(Value::as_bool).unwrap_or(false);
+                if !as_local {
+                    // A peer's step: noted on arrival, as the network does.
+                    crate::decorators::note_remote_step(&json);
+                }
+                (Action::Apply(json), as_local)
+            }
             None => return json!({"ok": false, "error": "apply needs \"step\""}),
         },
         other => return json!({"ok": false, "error": format!("unknown cmd {other:?}")}),

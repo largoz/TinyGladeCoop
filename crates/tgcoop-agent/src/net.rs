@@ -276,9 +276,52 @@ fn begin_client(key: Key, link: Link, host_name: String, resume: Option<ResumeIn
 
 /// The main menu shows the Invite button: Steam is up and this game is not a guest in
 /// someone else's session.
-/// The Invite button shows unless this game plays in another player's session.
+/// The Invite button shows whenever Steam is up: a player in another's session invites
+/// friends into that session (the invite names the host).
 pub fn show_invite_button() -> bool {
-    steam::ready() && !matches!(&*NET.lock().unwrap(), State::Client(c) if matches!(c.phase, Phase::Live { .. }))
+    steam::ready()
+}
+
+/// For how long, after someone in the session opened an invite, the host also accepts
+/// players who are not its own Steam friends (friends of a player).
+const INVITE_WINDOW: Duration = Duration::from_secs(10 * 60);
+static INVITE_OPENED: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn invite_window_open() -> bool {
+    INVITE_OPENED.lock().unwrap().is_some_and(|t| t.elapsed() < INVITE_WINDOW)
+}
+
+fn open_invite_window(why: &str) {
+    *INVITE_OPENED.lock().unwrap() = Some(Instant::now());
+    log::line(&format!("{why}: for {} minutes this game also accepts players who are not its Steam friends", INVITE_WINDOW.as_secs() / 60));
+}
+
+/// The game whose session an invite from here leads to: the host's when this game plays
+/// in another's session over Steam, else this one.
+pub fn invite_target() -> u64 {
+    match &*NET.lock().unwrap() {
+        State::Client(c) if matches!(c.phase, Phase::Live { .. }) => match c.host_key {
+            Key::Steam(h) => h,
+            Key::Tcp(_) => steam::my_id(),
+        },
+        _ => steam::my_id(),
+    }
+}
+
+/// The Invite button was pressed: a player in a session tells its host (who then accepts
+/// their friends for a while); a host opens that window itself.
+pub fn on_invite_pressed() {
+    let st = NET.lock().unwrap();
+    match &*st {
+        State::Client(c) if matches!(c.phase, Phase::Live { .. }) => {
+            c.host.send(&Msg::Inviting);
+            log::line(&format!("inviting friends into {}'s session", c.host_name));
+        }
+        _ => {
+            drop(st);
+            open_invite_window("this game invites friends");
+        }
+    }
 }
 
 /// Steam says the connection with `peer` is gone (2026-12-10: the host closed its game
@@ -390,6 +433,10 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
             carry_out_host(h, fx);
         }
         (Some(id), Msg::RolledBack { .. }) => h.session.rolled_back(id),
+        (Some(id), Msg::Inviting) => {
+            let name = h.players.get(&id).map(|p| p.name.clone()).unwrap_or_default();
+            open_invite_window(&format!("player {id} ({name}) invites friends"));
+        }
         (Some(id), Msg::Bye) => {
             if let Some(p) = h.players.remove(&id) {
                 log::line(&format!("player {id} ({}) left the session (opened another glade)", p.name));
@@ -727,6 +774,10 @@ pub(crate) fn on_main(history: *mut u8, view: HistoryView) -> bool {
             if shows_copy && c.session.player().is_some() {
                 log::line(&format!("in {}'s glade: the session is live", info.host_name));
                 c.phase = Phase::Live { glade: info.glade.clone() };
+                // Friends who join through this player's profile join the whole session.
+                if let Key::Steam(h) = c.host_key {
+                    steam::set_connect(Some(h));
+                }
                 return true;
             }
             if since.elapsed() > RESUME_DEADLINE {

@@ -78,15 +78,23 @@ EOF2
      --exit-with-session "$S/run-$tb.sh" > "$R/$tb/kwin.log" 2>&1 &)
 }
 
-start t1 --host "$PORT" --name Host
+start t1 --host "$PORT" --name Host --env TGCOOP_INVITE_DRY_RUN=1
 wait_log t1 'apply self-test passed' 240 || say "t1 did not start"
 "$T" agent --testbed t1 click 640 416 >/dev/null # a "new session" notice, if any
-start t2 --join "127.0.0.1:$PORT" --name Friend
+start t2 --join "127.0.0.1:$PORT" --name Friend --env TGCOOP_INVITE_DRY_RUN=1
 wait_log t2 'session is live|refused|DIVERGED' 600
 check "t2 joined the host's glade" "$(grep -c 'session is live' "$R/t2/agent.log")" "1"
 check "t2 opened the copy without a restart" "$(grep -c 'opening it (no restart)' "$R/t2/agent.log")" "1"
 first_copy=$(open_glade t2)
 t2_pid=$(cat "$R/t2/pid")
+# The player invites too: the button is there, and the host is told.
+"$T" agent --testbed t2 key escape >/dev/null; sleep 4
+shot t2 invite-menu
+"$T" agent --testbed t2 click 283 491 >/dev/null; sleep 2
+"$T" agent --testbed t2 key escape >/dev/null; sleep 2
+check "the player's Invite button works" "$(grep -c 'inviting friends into' "$R/t2/agent.log")" "1"
+wait_log t1 'invites friends' 10
+check "the host accepts the player's friends for a while" "$(grep -c 'player 1 (Friend) invites friends' "$R/t1/agent.log")" "1"
 sleep 3
 
 # The host loads another glade.
@@ -116,7 +124,7 @@ check "an undo on the host reaches t2" "$b" "$a"
 sleep 3
 
 # t2 loads another glade: it leaves the session.
-load_other_glade t2 464
+load_other_glade t2 437
 wait_log t2 'left .*session' 60
 check "t2 left the session" "$(grep -c "left .*session: another glade was opened" "$R/t2/agent.log")" "1"
 wait_log t1 'left the session' 30

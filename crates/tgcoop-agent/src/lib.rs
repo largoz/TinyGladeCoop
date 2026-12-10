@@ -180,6 +180,9 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let new_wall_with_id = point(&a, &hooks, "walls.new_wall_with_id", bias)?;
     let deco_subtype = point(&a, &hooks, "decorators.subtype", bias)?;
     let deco_try_get = point(&a, &hooks, "decorators.try_get_subtype", bias)?;
+    let deco_from = point(&a, &hooks, "decorators.history_state_from", bias)?;
+    let deco_derive = point(&a, &hooks, "decorators.derive_system", bias)?;
+    let deco_insert = point(&a, &hooks, "decorators.subtype_insert", bias)?;
     // Optional: without it, the pause menu's own hook still tells a pause.
     let paused_camera = point(&a, &hooks, "pause.camera", bias).and_then(|p| verify("pause.camera", &p, module.clone()).map(|()| p));
     let transient_id = point(&a, &hooks, "decorators.transient_id", bias).and_then(|p| verify("decorators.transient_id", &p, module.clone()).map(|()| p));
@@ -219,6 +222,9 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         ("walls.new_wall_with_id", &new_wall_with_id),
         ("decorators.subtype", &deco_subtype),
         ("decorators.try_get_subtype", &deco_try_get),
+        ("decorators.history_state_from", &deco_from),
+        ("decorators.derive_system", &deco_derive),
+        ("decorators.subtype_insert", &deco_insert),
     ] {
         verify(id, p, module.clone())?;
     }
@@ -282,6 +288,12 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         let sub = InlineHook::install(deco_subtype.addr, decorators::detour_address(), Some(deco_subtype.size))
             .map_err(|e| format!("decorators.subtype: {e}"))?;
         decorators::set_hook(sub.trampoline(), deco_try_get.addr);
+        let from = InlineHook::install(deco_from.addr, decorators::from_detour_address(), Some(deco_from.size))
+            .map_err(|e| format!("decorators.history_state_from: {e}"))?;
+        decorators::set_from_hook(from.trampoline());
+        let derive = InlineHook::install(deco_derive.addr, decorators::derive_entry_address(), Some(deco_derive.size))
+            .map_err(|e| format!("decorators.derive_system: {e}"))?;
+        decorators::set_derive_hook(derive.trampoline(), deco_insert.addr);
 
         match &transient_id {
             Ok(p) => match InlineHook::install(p.addr, preview::entry_address(), Some(p.size)) {

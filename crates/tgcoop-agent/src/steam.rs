@@ -306,7 +306,7 @@ fn on_callback(id: i32, param: *const u8, size: i32) {
             let Some(api) = api() else { return };
             // SAFETY: the callback is a SteamNetworkingIdentity.
             let peer = unsafe { (api.identity_get)(param) };
-            let wanted = crate::net::accepts_peer(peer) || is_friend(peer);
+            let wanted = crate::net::accepts_peer(peer) || is_friend(peer) || crate::net::invite_window_open();
             log::line(&format!("Steam: {} wants to talk (friend: {}); {}", peer, is_friend(peer), if wanted { "accepted" } else { "ignored" }));
             if wanted {
                 let id = identity(api, peer);
@@ -383,8 +383,18 @@ pub fn build_id() -> Option<i32> {
 
 /// Friends can join this game (`true`) or not.
 pub fn set_joinable(on: bool) {
+    set_connect(on.then(my_id));
+}
+
+/// The rich-presence `connect` friends join through: this game's own (it hosts), the host
+/// this game plays with (friends join the whole session), or none.
+pub fn set_connect(host: Option<u64>) {
+    let on = host.is_some();
     let Some(a) = api() else { return };
-    let value = if on { tgcoop_core::steam::connect::value(my_id()) } else { String::new() };
+    let value = match host {
+        Some(h) => tgcoop_core::steam::connect::value(h),
+        None => String::new(),
+    };
     let key = CString::new("connect").expect("no NUL");
     let value = CString::new(value).expect("no NUL");
     let status_key = CString::new("status").expect("no NUL");
@@ -422,10 +432,15 @@ pub fn invite_way() -> Result<InviteWay, String> {
 }
 
 pub fn open_invite_dialog() -> Result<(), String> {
+    open_invite_dialog_for(my_id())
+}
+
+/// Steam's invite dialog for an invite into `host`'s game (this one, or the session's host).
+pub fn open_invite_dialog_for(host: u64) -> Result<(), String> {
     match invite_way()? {
         InviteWay::Overlay => {
             let a = api().ok_or("Steam is not ready")?;
-            let connect = CString::new(tgcoop_core::steam::connect::value(my_id())).expect("no NUL");
+            let connect = CString::new(tgcoop_core::steam::connect::value(host)).expect("no NUL");
             // SAFETY: ready.
             unsafe { (a.invite_dialog)((a.friends)(), connect.as_ptr()) };
             Ok(())

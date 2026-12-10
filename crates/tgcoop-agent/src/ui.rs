@@ -110,11 +110,12 @@ const DRY_RUN_ENV: &str = "TGCOOP_INVITE_DRY_RUN";
 
 fn on_pressed() {
     log::line("Invite pressed in the main menu");
+    crate::net::on_invite_pressed();
     if std::env::var_os(DRY_RUN_ENV).is_some() {
         log::line(&format!("dry run: the invite would go through {:?}", steam::invite_way()));
         return;
     }
-    match steam::open_invite_dialog() {
+    match steam::open_invite_dialog_for(crate::net::invite_target()) {
         Ok(()) => {}
         Err(e) => log::line(&format!("cannot open Steam's invite dialog: {e}")),
     }

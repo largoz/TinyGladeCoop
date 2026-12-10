@@ -205,6 +205,28 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## Decorator subtypes: what 0.3.6 knows
+
+- Lookups of a decorator's subtype are inlined in several places (`dims_wall_space`,
+  reached from the placement tool's `calculate_decorator_wall_interaction_intent` while
+  the player holds a decorator), so the hook on the out-of-line `subtype` (0.3.3) covers
+  only part of them.
+- `derive_decorator_subtypes` runs once per frame (counted: one run per frame), clears
+  the table (`clear_no_drop`) and writes an entry per existing decorator. It is the only
+  caller of the table's insert. The agent writes provisional entries right after each run
+  (its return address is swapped for a stub), and a remote step that places decorators
+  waits until that happened once. Something else drops entries of decorators that do not
+  exist yet between two runs (seen every frame), so the entry is there only while the
+  decorator exists.
+- Test copy, the player holds a window over a wall while a remote window arrives on it:
+  0.3.5 panicked in 1 of 1 runs; 0.3.6 in 2 of 17. Every remaining panic names the remote
+  window ~200 frames after it arrived, at the moment the player places their own window
+  next to it: the placement drops the neighbour's entry for a moment, and only a remote
+  decorator lacks the data the game's own keep from their preview. **Not fixed.**
+- A remote change on a wall where the player previews a decorator: the conversion that
+  panicked on a preview is handed a copy with the preview flag cleared
+  (`decorators.history_state_from`); not seen to trigger in tests.
+
 ## Decorator subtypes (0.3.3)
 
 The game derives each decorator's subtype from where it sits (a cottage window low on a
@@ -249,6 +271,10 @@ a preview`); the game clears previews before its own undo/redo. **Not fixed yet.
   does not share the glade it moves to).
 - Weather, time of day and fog are not shared yet (resources `TimeOfDay`, `Weather`;
   not in the history).
+- **Invite from anyone (0.3.6):** the Invite button shows for players too; a player's
+  invite names the host (and its rich presence does too), and the player tells the host
+  (`Inviting`), which then accepts non-friends for 10 minutes. Checked with two test copies
+  (the button, the message); the Steam part needs two accounts.
 - A remote decorator on a wall where the local player previews one panics
   (`decorator_edit.rs:183`): hold such entries until the preview is gone. Found so far:
   the preview flag is `DecoratorInfo+0x58`; the panic comes from

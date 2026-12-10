@@ -78,10 +78,10 @@ EOF2
      --exit-with-session "$S/run-$tb.sh" > "$R/$tb/kwin.log" 2>&1 &)
 }
 
-start t1 --host "$PORT" --name Host
+start t1 --host "$PORT" --name Host --env TGCOOP_INVITE_DRY_RUN=1
 wait_log t1 'apply self-test passed' 240 || say "t1 did not start"
 "$T" agent --testbed t1 click 640 416 >/dev/null # a "new session" notice, if any
-start t2 --join "127.0.0.1:$PORT" --name Friend
+start t2 --join "127.0.0.1:$PORT" --name Friend --env TGCOOP_INVITE_DRY_RUN=1
 wait_log t2 'session is live|refused|DIVERGED' 600
 check "t2 joined the host's glade" "$(grep -c 'session is live' "$R/t2/agent.log")" "1"
 sleep 3

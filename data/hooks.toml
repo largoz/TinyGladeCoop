@@ -93,6 +93,28 @@ required = false
 note = "The decorator placement tool (ui_place_decorator) takes a transient id here for the preview under the cursor. A remote decorator change on a wall that holds such a preview panics (decorator_edit.rs:183 'capture a DecoratorHistoryState of a preview')."
 
 [[hook]]
+id = "decorators.history_state_from"
+symbol = "<country_core::resources::history::decorator_edit::DecoratorHistoryState as core::convert::From<&country_core::resources::walls::decorator::DecoratorInfo>>::from"
+role = "apply"
+required = true
+note = "Replaying a decorator change turns each decorator of the wall into history state here and panics on a preview (decorator_edit.rs:183): another player's change can meet the local player's preview on the same wall (2026-12-10, twice). Args (sret, &DecoratorInfo); the preview flag is DecoratorInfo+0x58 on both builds. The agent passes a copy with the flag cleared."
+
+[[hook]]
+id = "decorators.derive_system"
+symbol = "system_decorator::derive_decorator_subtype::derive_decorator_subtypes"
+role = "apply"
+required = true
+note = "The system that fills DerivedDecoratorSubtypes, with exclusive access to it: its first argument is the ResMut, whose first word is the table (a hashbrown map DecoratorId u32 -> DecoratorSubtype u8, hasher at +0x20). The agent adds provisional subtypes for decorators that remote steps are about to bring, before those steps are applied: wall building and the local placement tool look subtypes up in inlined code (decorator_subtype.rs:86 via dims_wall_space) and panic on a decorator that has none yet (2026-12-10, a host and a test copy)."
+
+[[hook]]
+id = "decorators.subtype_insert"
+symbol = "hashbrown::map::HashMap<K,V,S,A>::insert"
+called_from = "system_decorator::derive_decorator_subtype::derive_decorator_subtypes"
+role = "apply"
+required = true
+note = "The table's own insert, as the derive system calls it: (&mut map, DecoratorId u32, DecoratorSubtype u8) -> Option<DecoratorSubtype>."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"
