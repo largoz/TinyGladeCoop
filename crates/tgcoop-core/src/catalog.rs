@@ -98,6 +98,7 @@ pub fn call_sites() -> Result<Vec<CallSiteSpec>, CatalogError> {
 #[serde(rename_all = "kebab-case")]
 pub enum BuildStatus {
     InAnalysis,
+    Testing,
     Supported,
     Broken,
 }
@@ -107,6 +108,7 @@ impl BuildStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InAnalysis => "in-analysis",
+            Self::Testing => "testing",
             Self::Supported => "supported",
             Self::Broken => "broken",
         }

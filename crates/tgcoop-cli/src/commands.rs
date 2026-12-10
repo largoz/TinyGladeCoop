@@ -193,6 +193,8 @@ enum Verdict {
     Ready,
     /// Known build whose hooks are still being mapped.
     InAnalysis,
+    /// Known build co-op runs on as a test version.
+    Testing,
     /// Not in the catalog, but every required hook resolves: may work, untested.
     UnknownBuild,
     /// A required hook is missing, or the build is marked broken.
@@ -208,6 +210,7 @@ impl Verdict {
             Verdict::InAnalysis => {
                 "in analysis: the hooks of this build are being mapped; co-op does not run on it yet"
             }
+            Verdict::Testing => "testing: co-op runs on this build (test version: report what goes wrong)",
             Verdict::UnknownBuild => {
                 "unknown build: every required hook was found, but this build was never tested"
             }
@@ -279,7 +282,7 @@ pub fn doctor(game_dir: Option<&Path>) -> Result<Report, CliError> {
     for p in &problems {
         let _ = writeln!(text, "  skipped: {p}");
     }
-    let ready = reports.iter().any(|r| matches!(r.verdict, Verdict::Ready));
+    let ready = reports.iter().any(|r| matches!(r.verdict, Verdict::Ready | Verdict::Testing));
     let mut report = Report::new(
         "tgcoop.doctor.v1",
         serde_json::json!({ "installs": reports, "skipped": problems }),
@@ -312,6 +315,7 @@ fn verdict(identity: &Identity, hooks: Option<&[HookResolution]>) -> Verdict {
         (Some(k), true) => match k.status {
             BuildStatus::Supported => Verdict::Ready,
             BuildStatus::InAnalysis => Verdict::InAnalysis,
+            BuildStatus::Testing => Verdict::Testing,
             BuildStatus::Broken => Verdict::Unsupported,
         },
         (None, true) => Verdict::UnknownBuild,

@@ -5,6 +5,7 @@
 #
 # status:
 #   in-analysis   hooks are being mapped; the mod does not run on it yet
+#   testing       co-op runs on it as a test version (what was tested: see `note`)
 #   supported     every required hook resolves and the test suite passed on it
 #   broken        known not to work (say why in `note`)
 # symbols: how hook addresses are found on this build
@@ -21,9 +22,9 @@ exe = "tiny-glade"
 exe_sha256 = "0ef51f298479285488411f31110fdd7c66fa4c3804443726f7faad528df6baf5"
 rustc = "1.95.0 (59807616e1fa2540724bfbac14d7976d7e4a3860), LLVM 22.1.2"
 symbols = "symtab"
-status = "in-analysis"
+status = "testing"
 checked = "2026-12-10"
-note = "Ships .symtab and line-tables-only DWARF (names and inlining, no types)."
+note = "Ships .symtab and line-tables-only DWARF (names and inlining, no types). tools/join-test.sh passed (two copies, direct connection); Steam P2P between two accounts not tested."
 
 [[build]]
 steam_build_id = 25804425
@@ -33,6 +34,6 @@ exe = "tiny-glade.exe"
 exe_sha256 = "4627ec9f9a8abe03dd30751f6a8e22868e0dfddf9f40029a1b848a3773495fe5"
 rustc = "1.95.0 (59807616e1fa2540724bfbac14d7976d7e4a3860), LLVM 22.1.2, x86_64-pc-windows-msvc"
 symbols = "pdb"
-status = "in-analysis"
+status = "testing"
 checked = "2026-12-10"
-note = "Ships tiny_glade.pdb (310 MB): every hook resolves by name (public symbols plus module procedures). History layout read from nuke_future_states: same offsets as Linux. Same Cargo.lock as the Linux build."
+note = "Agent injected and hooks installed in the real game (2026-12-10); nothing past that tested on Windows yet. Ships tiny_glade.pdb (310 MB): every hook resolves by name (public symbols plus module procedures). History layout read from nuke_future_states: same offsets as Linux. Same Cargo.lock as the Linux build."
