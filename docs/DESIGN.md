@@ -153,8 +153,10 @@ types also follows from compiling the same versions with the same rustc.
   accepted invites go through tgcoop: it finds the game in Steam's command, takes the
   invite out of the arguments and hands it to the agent (`TGCOOP_JOIN_STEAM`), keeps
   Steam's environment (its overlay, and on Linux the sniper container Steam runs the game
-  in) and supervises the game as `play` does. tgcoop runs inside the sniper container
-  (checked); the game started that way is **not tested yet**.
+  in) and supervises the game as `play` does. Checked on Linux with a test copy started
+  by `tgcoop steam` inside Steam's sniper container (`SteamLinuxRuntime_sniper/run`):
+  the agent loads ahead of Steam's overlay, and the invite becomes the agent's join.
+  Not tested: Steam's own launch with the launch options set, and Windows.
 - **Direct TCP:** LAN, VPN and the automated tests on one machine.
 - **Build check:** peers must report the same Steam build id of the game.
 
@@ -178,6 +180,26 @@ load, +1, store back; `tgcoop analyze counter`). Both hooks are required. Checke
 test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 panics with
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
+
+## Decorator subtypes (0.3.3)
+
+The game derives each decorator's subtype from where it sits (a cottage window low on a
+wall is a balcony door; 26 subtypes, `DecoratorSubtype`) into `DerivedDecoratorSubtypes`
+(system `derive_decorator_subtypes`). Wall building asks `DerivedDecoratorInfo::subtype`,
+which panics on a missing entry: `No entry in DerivedDecoratorSubtypes for
+DecoratorId(63)` (a Windows host, 2026-12-10, a second after the joiner's window arrived).
+The game's own decorators always have an entry before walls are built (the tool derives
+it during the placement preview; undo keeps it), but one from another player has none
+until the derive system runs, and the two systems have no fixed order. The agent hooks
+`subtype`: on a miss for a decorator that came in a remote step it answers the plain wall
+variant of the decorator's family (from the step's `ty`); the game writes the real
+subtype when it derives it. Checked on a test copy with the answer forced for remote
+decorators (`TGCOOP_TEST_PROVISIONAL=1`): 26 provisional answers, walls and windows built,
+no panic. The race itself did not happen on this machine in four runs (not reproduced).
+
+Also found: a remote decorator change on a wall where the local player previews a
+decorator panics (`decorator_edit.rs:183 Attempting to capture a DecoratorHistoryState of
+a preview`); the game clears previews before its own undo/redo. **Not fixed yet.**
 
 ## Plan
 

@@ -18,6 +18,7 @@ const SDL_MOUSEMOTION: u32 = 0x400;
 const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
 const SDL_MOUSEBUTTONUP: u32 = 0x402;
 const SDL_BUTTON_LEFT: u8 = 1;
+const SDL_BUTTON_RIGHT: u8 = 3;
 
 #[repr(C, align(8))]
 struct Event([u8; 56]);
@@ -163,8 +164,12 @@ fn motion(s: &Sdl, w: u32, (x, y): (i32, i32), (dx, dy): (i32, i32), left_down: 
 }
 
 fn button(s: &Sdl, w: u32, (x, y): (i32, i32), down: bool) -> Result<(), String> {
+    button_of(s, w, (x, y), down, SDL_BUTTON_LEFT)
+}
+
+fn button_of(s: &Sdl, w: u32, (x, y): (i32, i32), down: bool, which: u8) -> Result<(), String> {
     let mut e = Event::new(if down { SDL_MOUSEBUTTONDOWN } else { SDL_MOUSEBUTTONUP }, w);
-    e.0[16] = SDL_BUTTON_LEFT;
+    e.0[16] = which;
     e.0[17] = u8::from(down);
     e.0[18] = 1;
     e.put_u32(20, x as u32);
@@ -172,14 +177,15 @@ fn button(s: &Sdl, w: u32, (x, y): (i32, i32), down: bool) -> Result<(), String>
     push(s, e)
 }
 
-/// Moves the mouse to (x, y) in the window and clicks the left button there.
-pub fn click(x: i32, y: i32) -> Result<(), String> {
+/// Moves the mouse to (x, y) in the window and clicks the left (or right) button there.
+pub fn click(x: i32, y: i32, right: bool) -> Result<(), String> {
     let s = sdl()?;
     let w = window(&s)?;
     motion(&s, w, (x, y), (0, 0), false)?;
     std::thread::sleep(STEP);
+    let which = if right { SDL_BUTTON_RIGHT } else { SDL_BUTTON_LEFT };
     for down in [true, false] {
-        button(&s, w, (x, y), down)?;
+        button_of(&s, w, (x, y), down, which)?;
         std::thread::sleep(STEP);
     }
     Ok(())

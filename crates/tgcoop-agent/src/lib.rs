@@ -18,6 +18,7 @@
 pub mod apply;
 pub mod capture;
 pub mod control;
+pub mod decorators;
 pub mod frame;
 pub mod glade;
 pub mod history;
@@ -174,6 +175,8 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let nuke = point(&a, &hooks, "history.nuke_future_states", bias)?;
     let new_wall = point(&a, &hooks, "walls.new_wall", bias)?;
     let new_wall_with_id = point(&a, &hooks, "walls.new_wall_with_id", bias)?;
+    let deco_subtype = point(&a, &hooks, "decorators.subtype", bias)?;
+    let deco_try_get = point(&a, &hooks, "decorators.try_get_subtype", bias)?;
     // The wall id counter's offset, from new_wall's own code.
     let counter_offset = {
         let h = hooks.iter().find(|h| h.id == "walls.new_wall").ok_or("walls.new_wall is not in the catalog")?;
@@ -207,6 +210,8 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         ("history.nuke_future_states", &nuke),
         ("walls.new_wall", &new_wall),
         ("walls.new_wall_with_id", &new_wall_with_id),
+        ("decorators.subtype", &deco_subtype),
+        ("decorators.try_get_subtype", &deco_try_get),
     ] {
         verify(id, p, module.clone())?;
     }
@@ -265,10 +270,14 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         let next = InlineHook::install(new_wall.addr, walls::new_wall_entry(), Some(new_wall.size))
             .map_err(|e| format!("walls.new_wall: {e}"))?;
         walls::set_hooks(next.trampoline(), with_id.trampoline(), counter_offset);
+
+        let sub = InlineHook::install(deco_subtype.addr, decorators::detour_address(), Some(deco_subtype.size))
+            .map_err(|e| format!("decorators.subtype: {e}"))?;
+        decorators::set_hook(sub.trampoline(), deco_try_get.addr);
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
     log::line(&format!(
-        "hooks installed: walls.new_wall, walls.new_wall_with_id (wall id counter at +{counter_offset:#x})"
+        "hooks installed: walls.new_wall, walls.new_wall_with_id (wall id counter at +{counter_offset:#x}), decorators.subtype"
     ));
     // SAFETY: as above (before the game runs).
     match unsafe { install_invite_button(&ui_points) } {

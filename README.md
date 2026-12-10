@@ -49,6 +49,8 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Windows | Works in a player's real game (2026-12-10): hooks, Steam, the Invite button, hosting and joining |
 | Undo/redo of the player | Taken from the edit chain itself; tested with simulated input (`--as-player`), not yet with a real keyboard |
 | Invite button in the game's menu | Works on Linux and Windows: button under Load in the game's language (all 15), opens Steam's invite dialog |
+| Fixed in 0.3.3 | A host panicked on a window another player had just placed (decorator subtype not derived yet); an accepted invite with the game closed showed "Invalid Launch Options" |
+| Known, not fixed | A panic when another player's decorator lands on a wall where you are previewing one (decorating the same wall at the same moment); weather and time of day are not shared; sound glitches when the host is paused |
 | Fixed in 0.3.2 | A joiner's game panicked when it changed a wall another player had just built (wall id counter, see docs/DESIGN.md "Wall ids"); rejoining after a crash was ignored by the host |
 
 ## Command line

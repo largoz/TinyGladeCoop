@@ -255,6 +255,7 @@ pub(crate) unsafe fn apply_step(history: *mut u8, pending: *mut u8, json: &[u8])
     }
     let f = FNS.lock().unwrap().ok_or("game functions not resolved")?;
     let step: gj::Value = gj::from_slice(json).map_err(|e| format!("step is not JSON: {e}"))?;
+    crate::decorators::note_remote_step(json);
     let canon = canonical_hash(&step);
     let wrapped = gj::json!({ "chain_index": 0, "history_start": 0, "snapshots": [], "edit_chain": [step] });
     // SAFETY: see history_from_value; the live pointers come from history_process.

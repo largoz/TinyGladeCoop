@@ -247,7 +247,7 @@ fn dispatch(req: &Value) -> Value {
         Some("click") => {
             let at = |k: &str| req.get(k).and_then(Value::as_i64).map(|v| v as i32);
             return match (at("x"), at("y")) {
-                (Some(x), Some(y)) => match crate::input::click(x, y) {
+                (Some(x), Some(y)) => match crate::input::click(x, y, req.get("right").and_then(Value::as_bool).unwrap_or(false)) {
                     Ok(()) => json!({"ok": true, "data": {"clicked": [x, y]}}),
                     Err(e) => json!({"ok": false, "error": e}),
                 },
@@ -311,6 +311,7 @@ fn status() -> Value {
         "net": net::status(),
         "video_driver": crate::input::video_driver(),
         "walls": crate::walls::status(),
+        "decorators": crate::decorators::status(),
         "invite_button": crate::ui::status(),
     })
 }

@@ -174,7 +174,13 @@ enum AgentAction {
     /// Tests: press a key in the game (escape)
     Key { key: String },
     /// Tests: left-click the game window at x, y (window coordinates)
-    Click { x: i32, y: i32 },
+    Click {
+        x: i32,
+        y: i32,
+        /// The right button instead
+        #[arg(long)]
+        right: bool,
+    },
     /// Tests: press the left button at x1, y1, move to x2, y2 and release there
     Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
 }
@@ -371,8 +377,8 @@ fn main() {
                     extra = serde_json::json!({ "key": key });
                     ("key", None, false, false, None)
                 }
-                AgentAction::Click { x, y } => {
-                    extra = serde_json::json!({ "x": x, "y": y });
+                AgentAction::Click { x, y, right } => {
+                    extra = serde_json::json!({ "x": x, "y": y, "right": right });
                     ("click", None, false, false, None)
                 }
                 AgentAction::Drag { x1, y1, x2, y2 } => {

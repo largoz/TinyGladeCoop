@@ -58,6 +58,20 @@ required = true
 note = "Replay (undo, redo, loading, applied steps) creates a wall with the id its step holds (args: InnerWalls, id). The agent records the highest id seen, for walls.new_wall."
 
 [[hook]]
+id = "decorators.subtype"
+symbol = "country_core::resources::walls::decorator_subtype::DerivedDecoratorInfo::subtype"
+role = "apply"
+required = true
+note = "Wall building asks here for a decorator's derived subtype (window, balcony door, dormer...), and the game panics when there is none: `No entry in DerivedDecoratorSubtypes for DecoratorId(..)` (decorator_subtype.rs:86, a host on 2026-12-10 right after the joiner's window arrived). Args (&DerivedDecoratorInfo, DecoratorId u32) -> u8. The agent answers a provisional subtype for decorators that came from other players until the game derives theirs."
+
+[[hook]]
+id = "decorators.try_get_subtype"
+symbol = "country_core::resources::walls::decorator_subtype::DerivedDecoratorInfo::try_get_subtype"
+role = "apply"
+required = true
+note = "The same lookup without the panic: Option<&DecoratorSubtype>. Called by the agent's subtype detour."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"
