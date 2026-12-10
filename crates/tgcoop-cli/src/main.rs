@@ -5,6 +5,8 @@
 
 mod agent;
 mod commands;
+#[cfg(windows)]
+mod inject_windows;
 mod launch;
 mod output;
 mod testbed;
@@ -78,10 +80,37 @@ enum Command {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Stop the game a testbed started
-    Stop {
+    /// Play: start the real game with the agent (your own saves), hosting or joining
+    Play {
+        /// Game folder (default: the install Steam knows)
         #[arg(long)]
-        testbed: String,
+        game_dir: Option<PathBuf>,
+        /// Agent library (default: $TGCOOP_AGENT, else next to tgcoop)
+        #[arg(long)]
+        agent: Option<PathBuf>,
+        /// Host a session on this TCP port (direct IP: LAN, VPN or an open port)
+        #[arg(long, conflicts_with = "join")]
+        host: Option<u16>,
+        /// Join the session at host:port
+        #[arg(long)]
+        join: Option<String>,
+        /// Player name shown to the others
+        #[arg(long)]
+        name: Option<String>,
+        /// Wait for the game to exit
+        #[arg(long)]
+        wait: bool,
+        /// Arguments passed to the game
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Stop the game a testbed (or `tgcoop play`) started
+    Stop {
+        #[arg(long, required_unless_present = "play")]
+        testbed: Option<String>,
+        /// Stop the game `tgcoop play` started
+        #[arg(long)]
+        play: bool,
         #[arg(long)]
         root: Option<PathBuf>,
     },
@@ -244,7 +273,29 @@ fn main() {
             ),
         )
         }
-        Command::Stop { testbed, root } => ("tgcoop.stop.v1", commands::stop(root.as_deref(), &testbed)),
+        Command::Stop { testbed, play, root } => (
+            "tgcoop.stop.v1",
+            if play { commands::stop_play() } else { commands::stop(root.as_deref(), &testbed.unwrap_or_default()) },
+        ),
+        Command::Play { game_dir, agent, host, join, name, wait, args } => {
+            let mut env = Vec::new();
+            if let Some(port) = host {
+                env.push(("TGCOOP_NET".into(), format!("host:{port}")));
+            }
+            if let Some(addr) = join {
+                env.push(("TGCOOP_NET".into(), format!("join:{addr}")));
+            }
+            if let Some(n) = name {
+                env.push(("TGCOOP_NAME".into(), n));
+            }
+            (
+                "tgcoop.play.v1",
+                commands::play(
+                    game_dir.as_deref(),
+                    launch::LaunchOptions { agent: agent.as_deref(), no_agent: false, wait, extra_env: env, args },
+                ),
+            )
+        }
         Command::Agent { testbed, root, action } => {
             let (cmd, file, as_local) = match action {
                 AgentAction::Status => ("status", None, false),

@@ -109,6 +109,53 @@ pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>, as
     Ok(Report::new("tgcoop.agent.v1", data, text))
 }
 
+/// `tgcoop play`
+pub fn play(game_dir: Option<&Path>, opts: LaunchOptions<'_>) -> Result<Report, CliError> {
+    let install = match game_dir {
+        Some(d) => game::inspect(d, None).map_err(|e| CliError::new("game", e.to_string()))?,
+        None => game::locate_via_steam()
+            .into_iter()
+            .flatten()
+            .next()
+            .ok_or_else(|| CliError::new("game-not-found", "Tiny Glade not found; pass --game-dir"))?,
+    };
+    let run_dir = play_dir()?;
+    let l = launch::play(&install, &run_dir, opts)?;
+    let mut text = format!("started Tiny Glade: pid {}\n", l.pid);
+    let _ = writeln!(text, "  game     {}", install.dir.display());
+    let _ = writeln!(text, "  log      {}", l.log.display());
+    if let Some(code) = l.exit_code {
+        let _ = writeln!(text, "  exited   code {code}");
+    }
+    Ok(Report::new("tgcoop.play.v1", l, text))
+}
+
+fn play_dir() -> Result<std::path::PathBuf, CliError> {
+    testbed::tool_home()
+        .map(|h| h.join("play"))
+        .ok_or_else(|| CliError::new("no-home", "no user data folder for the play run"))
+}
+
+/// `tgcoop stop --play`
+pub fn stop_play() -> Result<Report, CliError> {
+    let dir = play_dir()?;
+    let pid = testbed::read_pid(&dir).ok_or_else(|| CliError::new("not-running", "no game started with tgcoop play"))?;
+    if !testbed::process_alive(pid) {
+        return Err(CliError::new("not-running", format!("pid {pid} is not running")));
+    }
+    let ok = if cfg!(windows) {
+        std::process::Command::new("taskkill").args(["/PID", &pid.to_string()]).status()
+    } else {
+        std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status()
+    }
+    .map(|s| s.success())
+    .unwrap_or(false);
+    if !ok {
+        return Err(CliError::new("kill", format!("could not stop pid {pid}")));
+    }
+    Ok(Report::new("tgcoop.stop.v1", serde_json::json!({ "stopped_pid": pid }), format!("asked pid {pid} to close\n")))
+}
+
 /// `tgcoop stop --testbed <name>`
 pub fn stop(root: Option<&Path>, name: &str) -> Result<Report, CliError> {
     let root = testbed::root(root)?;

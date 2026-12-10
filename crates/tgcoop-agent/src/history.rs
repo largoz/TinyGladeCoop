@@ -32,6 +32,8 @@ mod msgs {
     pub const ACTION_REDO: u8 = 1;
 }
 
+// System V: arguments in rdi, rsi, rdx, rcx, r8, r9.
+#[cfg(unix)]
 core::arch::global_asm!(
     ".text",
     ".p2align 4",
@@ -53,6 +55,31 @@ core::arch::global_asm!(
     "pop rdx",
     "pop rsi",
     "pop rdi",
+    "jmp qword ptr [rip + {tramp}]",
+    pre = sym pre,
+    tramp = sym TRAMPOLINE,
+);
+
+// Windows x64: arguments in rcx, rdx, r8, r9 (the MessageReader is the 4th, in r9:
+// observed in the Windows build's history_process); the callee gets 32 bytes of shadow
+// space. Entry rsp is 8 mod 16; four pushes and 0x28 make it 0 mod 16 at the call.
+#[cfg(windows)]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl tgcoop_history_process_entry",
+    "tgcoop_history_process_entry:",
+    "push rcx",
+    "push rdx",
+    "push r8",
+    "push r9",
+    "sub rsp, 0x28",
+    "call {pre}",
+    "add rsp, 0x28",
+    "pop r9",
+    "pop r8",
+    "pop rdx",
+    "pop rcx",
     "jmp qword ptr [rip + {tramp}]",
     pre = sym pre,
     tramp = sym TRAMPOLINE,

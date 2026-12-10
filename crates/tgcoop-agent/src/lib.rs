@@ -1,6 +1,6 @@
 //! The TinyGladeCoop agent: the library loaded into the game process.
 //!
-//! Start-up (platform adapter, see [`linux`]): find the executable and its load bias,
+//! Start-up (platform adapters `linux` and `windows`): find the executable and its load bias,
 //! then [`start`] resolves the hook points of `data/hooks.toml` in the executable,
 //! refuses to go on if a required one is missing, and installs the hooks before the
 //! game's own code runs.
@@ -25,6 +25,8 @@ pub mod net;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
 
 use std::path::Path;
 
@@ -42,7 +44,7 @@ fn point(hooks: &[HookResolution], id: &str, bias: usize) -> Result<Point, Strin
     let h = hooks.iter().find(|h| h.id == id).ok_or_else(|| format!("hook `{id}` is not in the catalog"))?;
     match &h.status {
         HookStatus::Resolved { addr, size } => Ok(Point {
-            addr: bias + *addr as usize,
+            addr: bias.wrapping_add(*addr as usize),
             size: *size as usize,
         }),
         other => Err(format!("hook `{id}` not resolved: {other:?}")),
@@ -53,7 +55,19 @@ fn point(hooks: &[HookResolution], id: &str, bias: usize) -> Result<Point, Strin
 pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let map = analysis::map_file(exe).map_err(|e| e.to_string())?;
-    let a = Analysis::new(&map).map_err(|e| e.to_string())?;
+    // ELF: its own symbol table. PE: the PDB it names, next to it (refused if it does
+    // not match the executable).
+    let pdb_map = if map.starts_with(b"MZ") {
+        let name = analysis::pdb_file_name(&map).ok_or("the executable names no PDB")?;
+        Some(analysis::map_file(&exe.with_file_name(&name)).map_err(|e| format!("{name}: {e}"))?)
+    } else {
+        None
+    };
+    let a = match &pdb_map {
+        Some(pdb) => Analysis::with_pdb(&map, pdb),
+        None => Analysis::new(&map),
+    }
+    .map_err(|e| e.to_string())?;
     let specs = catalog::hooks().map_err(|e| e.to_string())?;
     let hooks = a.resolve_hooks(&specs);
     let missing: Vec<&str> = hooks
@@ -92,17 +106,19 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
     };
     let build_id = a.build_id().unwrap_or_default();
     apply::set_fns(apply::GameFns {
-        history_from_value: bias + site.target as usize,
-        name: bias + name as usize,
+        history_from_value: bias.wrapping_add(site.target as usize),
+        name: bias.wrapping_add(name as usize),
         name_len: name_len as usize,
-        fields: bias + fields as usize,
+        fields: bias.wrapping_add(fields as usize),
         fields_len: fields_len as usize,
         nuke_future_states: nuke.addr,
     });
     drop(a);
+    drop(pdb_map);
     drop(map);
 
-    // SAFETY: called from the library constructor, before the game's main: no thread
+    // SAFETY: called before the game's main runs (Linux: library constructor; Windows:
+    // the launcher calls it while the game's main thread is still suspended), so no thread
     // runs game code yet. Detours match the targets' signatures (see each module).
     unsafe {
         let h = InlineHook::install(update.addr, frame::detour_address(), Some(update.size))

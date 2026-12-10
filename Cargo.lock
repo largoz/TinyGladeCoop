@@ -467,6 +467,7 @@ dependencies = [
  "serde",
  "serde_json 1.0.157",
  "tgcoop-core",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

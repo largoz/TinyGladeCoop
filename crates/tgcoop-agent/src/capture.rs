@@ -44,9 +44,10 @@ pub(crate) fn set_caller_range(r: Range<usize>) {
     CALLER_END.store(r.end, Ordering::SeqCst);
 }
 
-// Entry stub: passes the caller's return address as the third argument (rdx) and jumps
-// to the detour, which therefore sees (rdi, rsi) unchanged. The serializer takes two
-// arguments, so rdx carries nothing of the game's.
+// Entry stub: passes the caller's return address as the third argument and jumps to the
+// detour, which therefore sees the serializer's two arguments unchanged. System V: third
+// argument rdx (args in rdi, rsi). Windows x64: r8 (args in rcx, rdx).
+#[cfg(unix)]
 core::arch::global_asm!(
     ".text",
     ".p2align 4",
@@ -54,6 +55,17 @@ core::arch::global_asm!(
     ".hidden tgcoop_capture_entry",
     "tgcoop_capture_entry:",
     "mov rdx, qword ptr [rsp]",
+    "jmp {detour}",
+    detour = sym detour,
+);
+
+#[cfg(windows)]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl tgcoop_capture_entry",
+    "tgcoop_capture_entry:",
+    "mov r8, qword ptr [rsp]",
     "jmp {detour}",
     detour = sym detour,
 );

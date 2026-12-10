@@ -635,6 +635,17 @@ pub fn demangle(raw: &str) -> String {
     }
 }
 
+/// RVA of an exported function of a PE DLL (read from the file, nothing is loaded).
+pub fn export_rva(dll: &[u8], name: &str) -> Option<u64> {
+    let file = object::File::parse(dll).ok()?;
+    let base = file.relative_address_base();
+    file.exports()
+        .ok()?
+        .into_iter()
+        .find(|e| e.name() == name.as_bytes())
+        .map(|e| e.address() - base)
+}
+
 /// File name of the PDB a PE executable names in its CodeView record.
 pub fn pdb_file_name(data: &[u8]) -> Option<String> {
     let file = object::File::parse(data).ok()?;

@@ -48,6 +48,11 @@ pub fn root(explicit: Option<&Path>) -> Result<PathBuf, CliError> {
         .ok_or_else(|| CliError::new("no-root", format!("no testbed root: set {ROOT_ENV} or pass --root")))
 }
 
+/// The tool's own folder for runs that are not testbeds (`tgcoop play`).
+pub fn tool_home() -> Option<PathBuf> {
+    data_home().map(|d| d.join("tgcoop"))
+}
+
 fn data_home() -> Option<PathBuf> {
     if cfg!(windows) {
         return std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -131,6 +136,12 @@ pub fn read_pid(dir: &Path) -> Option<u32> {
 pub fn process_alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
         Path::new(&format!("/proc/{pid}")).exists()
+    } else if cfg!(windows) {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+            .unwrap_or(false)
     } else {
         false // other platforms: unknown, treated as not running
     }
@@ -195,6 +206,7 @@ fn prepare_home(_home: &Path) -> io::Result<()> {
 }
 
 /// Replaces the value of `key: value,` lines for the given keys; other lines unchanged.
+#[cfg(any(target_os = "linux", test))]
 pub fn patch_settings(text: &str, overrides: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
