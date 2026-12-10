@@ -7,7 +7,8 @@
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use tgcoop_core::proto::HistoryAction;
+use serde_json::value::RawValue;
+use tgcoop_core::proto::{Entry, HistoryAction};
 
 use crate::{apply, control, log, net};
 
@@ -119,28 +120,153 @@ fn on_history_process(history: *mut u8, pending: *mut u8, reader: *const u8) {
         log::line("history_process reached: running the apply self-test");
         apply::self_test();
     }
-    // Undo/redo commands arriving this frame, before the game consumes them. Commands the
-    // agent injects go to the pending queue directly, never through these messages.
-    // The game also sends these messages itself (timelapse replay writes 0x03000100,
-    // load_game writes some), so not every one is the player's: until the player's values
-    // are confirmed with real input, they are logged with their full value and NOT sent
-    // to the session unless TGCOOP_FORWARD_UI_HISTORY=1.
+    // HistoryCmd messages are only logged (their values are useful when reading a
+    // session's log); local undo/redo reach the session from the chain itself, below.
     // SAFETY: `reader` is this system's MessageReader<HistoryCmd> for this call.
     for (raw, action) in unsafe { unread_actions(reader) } {
         LOCAL_ACTIONS.fetch_add(1, Ordering::Relaxed);
-        log::line(&format!("HistoryCmd message {raw:#010x} ({action:?})"));
-        if forward_ui_history() {
-            net::local_action(action);
+        if raw >> 24 != REPLAY_MODE {
+            log::line(&format!("HistoryCmd message {raw:#010x} ({action:?})"));
         }
     }
     // SAFETY: pointers are this system's own resources, valid for this call.
     let view = unsafe { apply::view(history, pending) };
+    track(history, view);
+    if net::on_main(history, view) {
+        // A session started on this state (the host's first copy for a joiner, or a
+        // client's glade proved equal to the host's): changes count from here.
+        let mut t = TRACKER.lock().unwrap();
+        // SAFETY: as above.
+        t.base = Some(unsafe { state(history, view) });
+        t.expect = None;
+    }
     control::publish_view(view);
-    control::drain_on_main(history, pending, view);
+    if let Some((before, after)) = control::drain_on_main(history, pending, view) {
+        let mut t = TRACKER.lock().unwrap();
+        if t.base.is_some() {
+            t.expect = Some(Expect { before, after });
+        }
+    }
 }
 
-fn forward_ui_history() -> bool {
-    std::env::var("TGCOOP_FORWARD_UI_HISTORY").is_ok_and(|v| v == "1")
+/// HistoryCmd mode byte of the game's own replays (loading a glade: 0x03010101; the
+/// timelapse: 0x03000100).
+const REPLAY_MODE: u32 = 3;
+
+/// The part of the History that tells what changed between two calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct State {
+    len: usize,
+    index: i32,
+    /// The step after the current one (the redo future's first), as bytes.
+    next: Option<apply::layout::MultiEditBits>,
+}
+
+/// The agent's own command this frame: the chain before it and what it must become.
+#[derive(Debug, Clone, Copy)]
+struct Expect {
+    before: (usize, i32),
+    after: (usize, i32),
+}
+
+struct Tracker {
+    /// The state every change so far is accounted for in; `None` while not in a session.
+    base: Option<State>,
+    expect: Option<Expect>,
+}
+
+static TRACKER: std::sync::Mutex<Tracker> = std::sync::Mutex::new(Tracker { base: None, expect: None });
+
+unsafe fn state(history: *mut u8, view: apply::HistoryView) -> State {
+    State {
+        len: view.chain_len,
+        index: view.chain_index,
+        // SAFETY: forwarded from the caller.
+        next: unsafe { apply::step_bits(history, (view.chain_index + 1) as usize) },
+    }
+}
+
+/// Finds the local player's changes to the chain since the last call and hands them to
+/// the session, on this thread (the game's history thread), in the order they happened.
+fn track(history: *mut u8, view: apply::HistoryView) {
+    let mut t = TRACKER.lock().unwrap();
+    if !net::tracking() {
+        t.base = None;
+        t.expect = None;
+        return;
+    }
+    if view.recording || view.pending > 0 {
+        return; // mid-stroke or commands still queued: look again when settled
+    }
+    // SAFETY: pointers are this call's own.
+    let cur = unsafe { state(history, view) };
+    let Some(base) = t.base else {
+        t.base = Some(cur);
+        return;
+    };
+    if let Some(e) = t.expect.take() {
+        let now = (cur.len, cur.index);
+        if now != e.after {
+            if now == e.before {
+                log::line(&format!("the game did not run the agent's history command (chain stays {now:?})"));
+            } else {
+                net::local_unclassified(format!(
+                    "the chain changed in the same frame as an agent command: {:?} -> expected {:?}, got {now:?}",
+                    e.before, e.after
+                ));
+            }
+        }
+        t.base = Some(cur);
+        return;
+    }
+    if (cur.len, cur.index, cur.next) == (base.len, base.index, base.next) {
+        return;
+    }
+    // SAFETY: as above.
+    match unsafe { classify(history, base, cur) } {
+        Ok(entries) => {
+            for e in &entries {
+                match e {
+                    Entry::Step { step } => log::line(&format!("local step ({} bytes)", step.get().len())),
+                    Entry::Action { action } => log::line(&format!("local {action:?}")),
+                }
+            }
+            net::local_entries(entries);
+        }
+        Err(why) => net::local_unclassified(why),
+    }
+    t.base = Some(cur);
+}
+
+/// What the local player did between two states of the chain.
+unsafe fn classify(history: *mut u8, b: State, c: State) -> Result<Vec<Entry>, String> {
+    if c.len == b.len && c.index < b.index {
+        return Ok(vec![Entry::Action { action: HistoryAction::Undo }; (b.index - c.index) as usize]);
+    }
+    if c.index > b.index {
+        let first = (b.index + 1) as usize;
+        // SAFETY: forwarded from the caller.
+        let first_now = unsafe { apply::step_bits(history, first) };
+        if c.len == b.len && b.next.is_some() && first_now == b.next {
+            // The future is untouched and the index moved into it.
+            return Ok(vec![Entry::Action { action: HistoryAction::Redo }; (c.index - b.index) as usize]);
+        }
+        if c.len == c.index as usize + 1 {
+            // New steps at the top (any redo future dropped first).
+            let mut out = Vec::new();
+            for i in first..=c.index as usize {
+                // SAFETY: as above.
+                let json = unsafe { apply::step_json(history, i) }?;
+                let step = RawValue::from_string(json).map_err(|e| format!("step {i}: {e}"))?;
+                out.push(Entry::Step { step });
+            }
+            return Ok(out);
+        }
+    }
+    Err(format!(
+        "the chain went from {} steps at {} to {} steps at {}",
+        b.len, b.index, c.len, c.index
+    ))
 }
 
 /// Undo/redo commands in the reader's unread messages (raw value, action), oldest first.

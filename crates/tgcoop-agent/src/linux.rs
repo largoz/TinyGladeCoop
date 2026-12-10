@@ -43,7 +43,7 @@ extern "C" fn init() {
         }
         match main_program_bias() {
             Some(bias) => {
-                if let Err(e) = crate::start(&exe, bias) {
+                if let Err(e) = crate::start(&exe, crate::Load::Bias(bias)) {
                     log::line(&format!("agent not started: {e}"));
                 }
             }
@@ -73,4 +73,11 @@ fn main_program_bias() -> Option<usize> {
 #[allow(dead_code)]
 fn exe_path() -> Option<PathBuf> {
     std::fs::read_link("/proc/self/exe").ok()
+}
+
+/// Asks the game to save and quit, as when its window is closed (SIGTERM: the game
+/// saves and exits on it, observed 2026-12-10).
+pub(crate) fn request_quit() {
+    // SAFETY: sends a signal to our own process.
+    unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
 }

@@ -19,14 +19,21 @@ pub mod apply;
 pub mod capture;
 pub mod control;
 pub mod frame;
+pub mod glade;
 pub mod history;
 pub mod log;
 pub mod net;
+pub mod steam;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::request_quit;
+#[cfg(windows)]
+pub(crate) use windows::request_quit;
 
 use std::path::Path;
 
@@ -34,25 +41,66 @@ use tgcoop_core::analysis::{self, Analysis, HookResolution, HookStatus};
 use tgcoop_core::catalog;
 use tgcoop_hook::InlineHook;
 
-/// A resolved hook point at its run-time address.
+/// Where the platform adapter found the executable in memory.
+pub(crate) enum Load {
+    /// Linux: the load bias `dl_iterate_phdr` reports for the main program.
+    #[cfg(target_os = "linux")]
+    Bias(usize),
+    /// Windows: the main module's base and its mapped size. The bias is this base minus
+    /// the file's `ImageBase` (see [`Analysis::image_base`]).
+    #[cfg(windows)]
+    Module { base: usize, size: usize },
+}
+
+/// Bytes compared between the file and memory at each hook target before it is hooked.
+const VERIFY_LEN: usize = 16;
+
+/// A resolved hook point at its run-time address, with the bytes the file holds there.
 struct Point {
     addr: usize,
     size: usize,
+    expected: Vec<u8>,
 }
 
-fn point(hooks: &[HookResolution], id: &str, bias: usize) -> Result<Point, String> {
+fn point(a: &Analysis, hooks: &[HookResolution], id: &str, bias: usize) -> Result<Point, String> {
     let h = hooks.iter().find(|h| h.id == id).ok_or_else(|| format!("hook `{id}` is not in the catalog"))?;
     match &h.status {
         HookStatus::Resolved { addr, size } => Ok(Point {
             addr: bias.wrapping_add(*addr as usize),
             size: *size as usize,
+            expected: a
+                .bytes_at(*addr, VERIFY_LEN)
+                .filter(|b| b.len() == VERIFY_LEN)
+                .ok_or_else(|| format!("hook `{id}`: no file bytes at {addr:#x}"))?
+                .to_vec(),
         }),
         other => Err(format!("hook `{id}` not resolved: {other:?}")),
     }
 }
 
+/// Refuses a hook target that is not where the file says the function is: outside the
+/// mapped module, or with different bytes there (a wrong load address, or a game whose
+/// code something else changed).
+fn verify(id: &str, p: &Point, module: Option<std::ops::Range<usize>>) -> Result<(), String> {
+    if let Some(m) = &module
+        && !(m.start <= p.addr && p.addr + VERIFY_LEN <= m.end)
+    {
+        return Err(format!("{id}: {:#x} lies outside the game's module {:#x}..{:#x}", p.addr, m.start, m.end));
+    }
+    // SAFETY: on Windows the range check above keeps this inside the mapped module; on
+    // Linux the address is bias + a file address of a code section, mapped by the loader.
+    let live = unsafe { std::slice::from_raw_parts(p.addr as *const u8, VERIFY_LEN) };
+    if live != p.expected.as_slice() {
+        return Err(format!(
+            "{id}: the code at {:#x} differs from the executable file (wrong load address?)",
+            p.addr
+        ));
+    }
+    Ok(())
+}
+
 /// Resolves and installs every hook. Called once, before the game's `main`.
-pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
+pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let map = analysis::map_file(exe).map_err(|e| e.to_string())?;
     // ELF: its own symbol table. PE: the PDB it names, next to it (refused if it does
@@ -78,6 +126,12 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
     if !missing.is_empty() {
         return Err(format!("required hooks missing in this build: {}", missing.join(", ")));
     }
+    let (bias, module) = match load {
+        #[cfg(target_os = "linux")]
+        Load::Bias(b) => (b, None),
+        #[cfg(windows)]
+        Load::Module { base, size } => (base.wrapping_sub(a.image_base() as usize), Some(base..base + size)),
+    };
     log::line(&format!(
         "resolved {} hooks from {} symbols in {} ms (bias {bias:#x})",
         hooks.len(),
@@ -85,11 +139,20 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
         t0.elapsed().as_millis()
     ));
 
-    let update = point(&hooks, "app.update", bias)?;
-    let serialize = point(&hooks, "history.multiedit_serialize", bias)?;
-    let add_edit = point(&hooks, "save.add_history_edit", bias)?;
-    let process = point(&hooks, "history.process", bias)?;
-    let nuke = point(&hooks, "history.nuke_future_states", bias)?;
+    let update = point(&a, &hooks, "app.update", bias)?;
+    let serialize = point(&a, &hooks, "history.multiedit_serialize", bias)?;
+    let add_edit = point(&a, &hooks, "save.add_history_edit", bias)?;
+    let process = point(&a, &hooks, "history.process", bias)?;
+    let nuke = point(&a, &hooks, "history.nuke_future_states", bias)?;
+    for (id, p) in [
+        ("app.update", &update),
+        ("history.multiedit_serialize", &serialize),
+        ("save.add_history_edit", &add_edit),
+        ("history.process", &process),
+        ("history.nuke_future_states", &nuke),
+    ] {
+        verify(id, p, module.clone())?;
+    }
 
     // The game's History deserializer, with the constants of its own call.
     let site_specs = catalog::call_sites().map_err(|e| e.to_string())?;
@@ -105,6 +168,12 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
         return Err(format!("load.history_from_value: unexpected arguments {:?}", site.args));
     };
     let build_id = a.build_id().unwrap_or_default();
+    let steam_slot = a
+        .steam_import_slot(&map, analysis::STEAM_CALLBACK_IMPORT)
+        .map(|s| bias.wrapping_add(s as usize));
+    if steam_slot.is_none() {
+        log::line("no import slot for Steam callbacks in this build: invites cannot be received");
+    }
     apply::set_fns(apply::GameFns {
         history_from_value: bias.wrapping_add(site.target as usize),
         name: bias.wrapping_add(name as usize),
@@ -135,6 +204,8 @@ pub(crate) fn start(exe: &Path, bias: usize) -> Result<(), String> {
         history::set_trampoline(h.trampoline());
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
+    frame::set_steam_slot(steam_slot);
+    glade::start_watch();
     control::start();
     net::start(build_id);
     Ok(())

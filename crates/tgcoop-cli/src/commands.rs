@@ -90,10 +90,24 @@ pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Resul
     Ok(Report::new("tgcoop.launch.v1", l, text))
 }
 
-/// `tgcoop agent --testbed <name> <action>`
-pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>, as_local: bool) -> Result<Report, CliError> {
-    let root = testbed::root(root)?;
-    let dir = testbed::dir_of(&root, name)?;
+/// `tgcoop agent [--testbed <name>] <action>` (without a testbed: the game `tgcoop play` runs)
+pub fn agent(
+    root: Option<&Path>,
+    name: Option<&str>,
+    cmd: &str,
+    file: Option<&Path>,
+    as_local: bool,
+    as_player: bool,
+    steam_id: Option<&str>,
+) -> Result<Report, CliError> {
+    let dir = match name {
+        Some(name) => {
+            let dir = testbed::dir_of(&testbed::root(root)?, name)?;
+            testbed::load(&dir)?;
+            dir
+        }
+        None => play_dir()?,
+    };
     let step = match file {
         Some(f) => {
             let text = std::fs::read_to_string(f).map_err(|e| CliError::new("io", format!("{}: {e}", f.display())))?;
@@ -104,7 +118,7 @@ pub fn agent(root: Option<&Path>, name: &str, cmd: &str, file: Option<&Path>, as
         }
         None => None,
     };
-    let data = crate::agent::command(&dir, cmd, step, as_local)?;
+    let data = crate::agent::command(&dir, cmd, step, as_local, as_player, steam_id)?;
     let text = format!("{}\n", serde_json::to_string_pretty(&data).unwrap_or_default());
     Ok(Report::new("tgcoop.agent.v1", data, text))
 }
@@ -120,8 +134,12 @@ pub fn play(game_dir: Option<&Path>, opts: LaunchOptions<'_>) -> Result<Report, 
             .ok_or_else(|| CliError::new("game-not-found", "Tiny Glade not found; pass --game-dir"))?,
     };
     let run_dir = play_dir()?;
+    if opts.notify && opts.wait {
+        eprintln!("tgcoop: starting Tiny Glade with TinyGladeCoop {}", tgcoop_core::VERSION);
+        eprintln!("tgcoop: keep this window open while you play / не закривай це вікно, поки граєш");
+    }
     let l = launch::play(&install, &run_dir, opts)?;
-    let mut text = format!("started Tiny Glade: pid {}\n", l.pid);
+    let mut text = format!("Tiny Glade ran: pid {}\n", l.pid);
     let _ = writeln!(text, "  game     {}", install.dir.display());
     let _ = writeln!(text, "  log      {}", l.log.display());
     if let Some(code) = l.exit_code {
@@ -417,6 +435,18 @@ pub fn analyze_hooks(exe: &Path) -> Result<Report, CliError> {
             }
         }
     }
+    let steam_slot = a.steam_import_slot(&map, analysis::STEAM_CALLBACK_IMPORT);
+    let _ = writeln!(
+        text,
+        "{:8} {:32} {}",
+        if steam_slot.is_some() { "ok" } else { "missing" },
+        "import.steam_callbacks",
+        steam_slot.map_or("no import slot (Steam invites will not work)".into(), |s| format!(
+            "{} slot {}",
+            analysis::STEAM_CALLBACK_IMPORT,
+            hex(s)
+        ))
+    );
     let required_missing = hooks.iter().filter(|h| h.required && !h.is_resolved()).count()
         + sites.iter().filter(|s| s.required && s.site.is_none()).count();
     let _ = writeln!(

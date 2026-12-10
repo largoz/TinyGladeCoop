@@ -43,6 +43,20 @@ pub enum HookError {
     Protect(u64),
 }
 
+/// Replaces the pointer in an import slot (GOT / IAT) with `value` and returns the old
+/// one. Calls the program makes through that slot then reach `value`.
+///
+/// # Safety
+/// `slot` must be a mapped, 8-aligned import slot of this process; `value` must be a
+/// function with the same signature as the one the slot held.
+pub unsafe fn swap_import(slot: usize, value: usize) -> Result<usize, HookError> {
+    // SAFETY: the caller guarantees `slot` is a mapped pointer slot.
+    let old = unsafe { std::sync::atomic::AtomicUsize::from_ptr(slot as *mut usize).load(std::sync::atomic::Ordering::SeqCst) };
+    // SAFETY: forwarded from the caller.
+    unsafe { platform::write_pointer(slot, value) }.map_err(|_| HookError::Protect(slot as u64))?;
+    Ok(old)
+}
+
 /// An installed hook. Dropping it does not remove it; call [`InlineHook::uninstall`].
 #[derive(Debug)]
 pub struct InlineHook {
@@ -215,6 +229,33 @@ mod tests {
 
         unsafe { hook.uninstall() }.unwrap();
         assert_eq!(black_box(f)(5, 7), before, "original bytes restored");
+    }
+
+    #[test]
+    fn swapping_an_import_slot_redirects_calls_through_it() {
+        extern "C" fn one() -> u32 {
+            1
+        }
+        extern "C" fn two() -> u32 {
+            2
+        }
+        // A read-only slot, like an import slot after RELRO: a page of its own.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let mem = unsafe {
+            libc::mmap(std::ptr::null_mut(), page, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0)
+        } as usize;
+        unsafe { (mem as *mut usize).write(one as extern "C" fn() -> u32 as usize) };
+        assert_eq!(unsafe { libc::mprotect(mem as *mut _, page, libc::PROT_READ) }, 0);
+        let call = || unsafe { std::mem::transmute::<usize, extern "C" fn() -> u32>((mem as *const usize).read_volatile())() };
+        assert_eq!(call(), 1);
+        let old = unsafe { swap_import(mem, two as extern "C" fn() -> u32 as usize) }.unwrap();
+        assert_eq!(old, one as extern "C" fn() -> u32 as usize, "the old pointer is returned");
+        assert_eq!(call(), 2, "calls through the slot reach the new function");
+        // The page is read-only again: a plain write would fault, so check the mapping.
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let line = maps.lines().find(|l| l.starts_with(&format!("{mem:x}-"))).unwrap();
+        assert!(line.split_whitespace().nth(1).unwrap().starts_with("r--"), "protection restored: {line}");
+        unsafe { libc::munmap(mem as *mut _, page) };
     }
 
     #[test]

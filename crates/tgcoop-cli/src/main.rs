@@ -97,9 +97,12 @@ enum Command {
         /// Player name shown to the others
         #[arg(long)]
         name: Option<String>,
-        /// Wait for the game to exit
+        /// Join this player's game through Steam (their Steam id; normally an invite does it)
+        #[arg(long, conflicts_with_all = ["host", "join"])]
+        join_steam: Option<String>,
+        /// Start the game and return at once (no restart into a host's glade after an invite)
         #[arg(long)]
-        wait: bool,
+        detach: bool,
         /// Arguments passed to the game
         #[arg(last = true)]
         args: Vec<String>,
@@ -114,10 +117,11 @@ enum Command {
         #[arg(long)]
         root: Option<PathBuf>,
     },
-    /// Drive the agent inside a running testbed game
+    /// Talk to the agent inside the running game (`tgcoop play`'s, or a testbed's)
     Agent {
+        /// A testbed's game instead of the one `tgcoop play` started
         #[arg(long)]
-        testbed: String,
+        testbed: Option<String>,
         #[arg(long)]
         root: Option<PathBuf>,
         #[command(subcommand)]
@@ -130,9 +134,16 @@ enum AgentAction {
     /// Agent state: frames, self-test, edit chain, captured and applied steps
     Status,
     /// Ask the game to undo one step
-    Undo,
+    Undo {
+        /// As the player would (tests): the agent's history tracker must notice it
+        #[arg(long)]
+        as_player: bool,
+    },
     /// Ask the game to redo one step
-    Redo,
+    Redo {
+        #[arg(long)]
+        as_player: bool,
+    },
     /// Apply a step (the game's JSON for one MultiEdit) as if it came from a peer
     Apply {
         /// File with the step's JSON, or a captured.jsonl line ({"step": ...})
@@ -141,7 +152,14 @@ enum AgentAction {
         /// Treat it as the local player's stroke: also send it to the session
         #[arg(long)]
         as_local: bool,
+        /// As the player would draw it (tests): the history tracker must notice and send it
+        #[arg(long, conflicts_with = "as_local")]
+        as_player: bool,
     },
+    /// Join a friend's game through Steam, by their Steam id (64-bit number)
+    Join { steam_id: String },
+    /// Open Steam's invite dialog in the game (Steam overlay)
+    Invite,
 }
 
 #[derive(Subcommand)]
@@ -208,7 +226,10 @@ enum AnalyzeCommand {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    // Started without arguments on Windows (a double-click in Explorer): play, and keep
+    // the window open at the end so its last lines can be read.
+    let double_clicked = cfg!(windows) && std::env::args_os().len() == 1;
+    let cli = if double_clicked { Cli::parse_from(["tgcoop", "play"]) } else { Cli::parse() };
     let (schema, outcome) = match cli.command {
         Command::Doctor { game_dir } => ("tgcoop.doctor.v1", commands::doctor(game_dir.as_deref())),
         Command::Analyze(AnalyzeCommand::Hooks { exe }) => {
@@ -269,6 +290,7 @@ fn main() {
                     wait,
                     extra_env: env,
                     args,
+                    notify: !cli.json,
                 },
             ),
         )
@@ -277,7 +299,7 @@ fn main() {
             "tgcoop.stop.v1",
             if play { commands::stop_play() } else { commands::stop(root.as_deref(), &testbed.unwrap_or_default()) },
         ),
-        Command::Play { game_dir, agent, host, join, name, wait, args } => {
+        Command::Play { game_dir, agent, host, join, name, join_steam, detach, args } => {
             let mut env = Vec::new();
             if let Some(port) = host {
                 env.push(("TGCOOP_NET".into(), format!("host:{port}")));
@@ -288,23 +310,51 @@ fn main() {
             if let Some(n) = name {
                 env.push(("TGCOOP_NAME".into(), n));
             }
+            if let Some(id) = join_steam {
+                env.push(("TGCOOP_JOIN_STEAM".into(), id));
+            }
             (
                 "tgcoop.play.v1",
                 commands::play(
                     game_dir.as_deref(),
-                    launch::LaunchOptions { agent: agent.as_deref(), no_agent: false, wait, extra_env: env, args },
+                    launch::LaunchOptions {
+                        agent: agent.as_deref(),
+                        no_agent: false,
+                        wait: !detach,
+                        extra_env: env,
+                        args,
+                        notify: !cli.json,
+                    },
                 ),
             )
         }
         Command::Agent { testbed, root, action } => {
-            let (cmd, file, as_local) = match action {
-                AgentAction::Status => ("status", None, false),
-                AgentAction::Undo => ("undo", None, false),
-                AgentAction::Redo => ("redo", None, false),
-                AgentAction::Apply { file, as_local } => ("apply", Some(file), as_local),
+            let (cmd, file, as_local, as_player, steam_id) = match action {
+                AgentAction::Status => ("status", None, false, false, None),
+                AgentAction::Undo { as_player } => ("undo", None, true, as_player, None),
+                AgentAction::Redo { as_player } => ("redo", None, true, as_player, None),
+                AgentAction::Apply { file, as_local, as_player } => ("apply", Some(file), as_local, as_player, None),
+                AgentAction::Join { steam_id } => ("join", None, false, false, Some(steam_id)),
+                AgentAction::Invite => ("invite", None, false, false, None),
             };
-            ("tgcoop.agent.v1", commands::agent(root.as_deref(), &testbed, cmd, file.as_deref(), as_local))
+            (
+                "tgcoop.agent.v1",
+                commands::agent(
+                    root.as_deref(),
+                    testbed.as_deref(),
+                    cmd,
+                    file.as_deref(),
+                    as_local,
+                    as_player,
+                    steam_id.as_deref(),
+                ),
+            )
         }
     };
-    std::process::exit(output::emit(cli.json, schema, outcome));
+    let code = output::emit(cli.json, schema, outcome);
+    if double_clicked {
+        eprintln!("\nPress Enter to close this window / Натисни Enter, щоб закрити це вікно");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    std::process::exit(code);
 }

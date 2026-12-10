@@ -531,6 +531,31 @@ impl<'data> Analysis<'data> {
     }
 
     /// Bytes at a virtual address, up to `len`, from the section holding it.
+    /// The address the executable's symbols assume it is loaded at: the ELF's zero, the
+    /// PE's `ImageBase` from the file. (A running Windows module's own header is no
+    /// source for this: the loader rewrites `ImageBase` there to the actual base.)
+    pub fn image_base(&self) -> u64 {
+        self.file.relative_address_base()
+    }
+
+    /// The import slot of a Steam API function: the GOT slot (ELF) or the IAT entry in
+    /// `steam_api64.dll`'s imports (PE). `data` is the executable's bytes.
+    pub fn steam_import_slot(&self, data: &[u8], name: &str) -> Option<u64> {
+        match self.abi {
+            Abi::SysV => self.elf_import_slot(name),
+            Abi::Win64 => pe_import_slot(data, STEAM_API_DLL, name),
+        }
+    }
+
+    /// The GOT slot through which an ELF executable reaches the external function `name`
+    /// (the dynamic linker writes its address there). PE: see [`pe_import_slot`].
+    pub fn elf_import_slot(&self, name: &str) -> Option<u64> {
+        self.got
+            .iter()
+            .find(|(_, t)| matches!(t, GotTarget::External(n) if n == name))
+            .map(|(slot, _)| *slot)
+    }
+
     pub fn bytes_at(&self, addr: u64, len: usize) -> Option<&'data [u8]> {
         let section = self
             .file
@@ -644,6 +669,46 @@ pub fn export_rva(dll: &[u8], name: &str) -> Option<u64> {
         .into_iter()
         .find(|e| e.name() == name.as_bytes())
         .map(|e| e.address() - base)
+}
+
+/// The Steam API function through which the game fetches its Steam callbacks (manual
+/// dispatch): the agent watches them by swapping the game's import slot for it.
+pub const STEAM_CALLBACK_IMPORT: &str = "SteamAPI_ManualDispatch_GetNextCallback";
+/// The Steam API library of the Windows build.
+pub const STEAM_API_DLL: &str = "steam_api64.dll";
+
+/// Address (image base + RVA) of the import slot through which a PE executable calls
+/// `dll!name`: the loader writes the function's address there. Read from the file.
+pub fn pe_import_slot(data: &[u8], dll: &str, name: &str) -> Option<u64> {
+    use object::LittleEndian as LE;
+    use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, ImageThunkData, PeFile64};
+    let pe = PeFile64::parse(data).ok()?;
+    let base = pe.nt_headers().optional_header().image_base();
+    let table = pe.import_table().ok()??;
+    let mut descriptors = table.descriptors().ok()?;
+    while let Some(d) = descriptors.next().ok()? {
+        let lib = table.name(d.name.get(LE)).ok()?;
+        if !lib.eq_ignore_ascii_case(dll.as_bytes()) {
+            continue;
+        }
+        let iat = d.first_thunk.get(LE);
+        let lookup = match d.original_first_thunk.get(LE) {
+            0 => iat,
+            rva => rva,
+        };
+        let mut thunks = table.thunks(lookup).ok()?;
+        let mut i = 0u32;
+        while let Some(thunk) = thunks.next::<object::pe::ImageNtHeaders64>().ok()? {
+            if !thunk.is_ordinal()
+                && let Ok((_hint, n)) = table.hint_name(thunk.address())
+                && n == name.as_bytes()
+            {
+                return Some(base + u64::from(iat) + u64::from(i) * 8);
+            }
+            i += 1;
+        }
+    }
+    None
 }
 
 /// File name of the PDB a PE executable names in its CodeView record.

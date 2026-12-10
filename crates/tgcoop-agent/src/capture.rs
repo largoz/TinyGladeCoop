@@ -1,4 +1,8 @@
-//! Capturing each step the local player commits.
+//! Recording each step the game autosaves (diagnostics and the capture file): the
+//! session no longer takes steps from here. Steps reach the session from `history`,
+//! which sees them on the game's history thread the moment they change the chain; the
+//! autosave runs later on the save thread, and ordering from there let a step and a
+//! glade copy taken in between disagree.
 //!
 //! `save_game::add_history_edit_to_save_file` runs `serde_json::to_string(&step)` for the
 //! autosave. In the game's code (build 25804425) that is: allocate 128 bytes, build a
@@ -37,6 +41,11 @@ static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
 
 pub(crate) fn set_trampoline(addr: usize) {
     TRAMPOLINE.store(addr, Ordering::SeqCst);
+}
+
+/// The original serializer (0 until hooked).
+pub(crate) fn trampoline() -> usize {
+    TRAMPOLINE.load(Ordering::SeqCst)
 }
 
 pub(crate) fn set_caller_range(r: Range<usize>) {
@@ -126,9 +135,6 @@ fn on_step(json: &[u8]) {
         }
         line.extend_from_slice(b"}\n");
         let _ = f.write_all(&line);
-    }
-    if valid {
-        crate::net::local_step(json);
     }
 }
 

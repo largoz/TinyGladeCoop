@@ -1,5 +1,6 @@
 //! Talking to a running agent over its control channel (see the agent's `control` module):
-//! the port and token are in `<testbed>/control.json`.
+//! the port and token are in `control.json` of the run folder (a testbed, or the folder
+//! of `tgcoop play`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -13,10 +14,9 @@ use crate::testbed;
 
 /// Sends one command and returns the agent's `data`.
 pub fn request(dir: &Path, mut body: Value) -> Result<Value, CliError> {
-    testbed::load(dir)?;
     let pid = testbed::read_pid(dir).filter(|p| testbed::process_alive(*p));
     if pid.is_none() {
-        return Err(CliError::new("not-running", "the testbed's game is not running"));
+        return Err(CliError::new("not-running", "the game is not running (start it with tgcoop play)"));
     }
     let info: Value = std::fs::read_to_string(dir.join("control.json"))
         .ok()
@@ -45,10 +45,20 @@ pub fn request(dir: &Path, mut body: Value) -> Result<Value, CliError> {
     }
 }
 
-pub fn command(dir: &Path, cmd: &str, step: Option<Value>, as_local: bool) -> Result<Value, CliError> {
-    let mut body = json!({ "cmd": cmd, "as_local": as_local });
+pub fn command(
+    dir: &Path,
+    cmd: &str,
+    step: Option<Value>,
+    as_local: bool,
+    as_player: bool,
+    steam_id: Option<&str>,
+) -> Result<Value, CliError> {
+    let mut body = json!({ "cmd": cmd, "as_local": as_local, "as_player": as_player });
     if let Some(s) = step {
         body["step"] = s;
+    }
+    if let Some(id) = steam_id {
+        body["steam_id"] = json!(id);
     }
     request(dir, body)
 }

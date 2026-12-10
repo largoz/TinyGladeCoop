@@ -45,10 +45,19 @@ pub fn default_agent() -> Option<PathBuf> {
 pub struct LaunchOptions<'a> {
     pub agent: Option<&'a Path>,
     pub no_agent: bool,
+    /// Wait for the game to exit, and start it again into a host's glade when the agent
+    /// asks (after its player accepted an invite).
     pub wait: bool,
     pub extra_env: Vec<(String, String)>,
     pub args: Vec<String>,
+    /// Show the session's progress on stderr while waiting.
+    pub notify: bool,
 }
+
+/// The file the agent writes when the game must restart into a received glade.
+const RELAUNCH_FILE: &str = "relaunch.json";
+/// The meta commander script that opens that glade at start-up.
+const LOAD_GLADE_FILE: &str = "load-glade.ron";
 
 /// How long after start-up the launcher watches the game for isolation leaks.
 const VERIFY_SECS: u64 = 30;
@@ -71,13 +80,68 @@ pub fn launch(dir: &Path, opts: LaunchOptions<'_>) -> Result<Launched, CliError>
     }
     let game_dir = dir.join("game");
     let install = game::inspect(&game_dir, None).map_err(|e| CliError::new("game", e.to_string()))?;
-    spawn(&install, dir, Some(&dir.join("home")), opts)
+    supervise(&install, dir, Some(&dir.join("home")), opts)
 }
 
 /// Launches the real install for play: the game uses the player's own saves.
 pub fn play(install: &game::GameInstall, run_dir: &Path, opts: LaunchOptions<'_>) -> Result<Launched, CliError> {
     fs::create_dir_all(run_dir).map_err(|e| CliError::new("io", e.to_string()))?;
-    spawn(install, run_dir, None, opts)
+    supervise(install, run_dir, None, opts)
+}
+
+/// Runs the game; when it exits because the agent received a host's glade (its player
+/// accepted an invite), starts it again straight into that glade (the game's own
+/// `--mc` start-up script, `LoadSession`), with what the agent needs to resume.
+fn supervise(
+    install: &game::GameInstall,
+    run_dir: &Path,
+    isolated_home: Option<&Path>,
+    opts: LaunchOptions<'_>,
+) -> Result<Launched, CliError> {
+    let relaunch = run_dir.join(RELAUNCH_FILE);
+    let base_env = opts.extra_env.clone();
+    let base_args = opts.args.clone();
+    let mut env = base_env.clone();
+    let mut args = base_args.clone();
+    loop {
+        let _ = fs::remove_file(&relaunch);
+        let mut run_env = env.clone();
+        run_env.push(("TGCOOP_RELAUNCH".into(), relaunch.to_string_lossy().into_owned()));
+        let this = LaunchOptions {
+            agent: opts.agent,
+            no_agent: opts.no_agent,
+            wait: opts.wait,
+            extra_env: run_env,
+            args: args.clone(),
+            notify: opts.notify,
+        };
+        let launched = spawn(install, run_dir, isolated_home, this)?;
+        let Ok(text) = fs::read_to_string(&relaunch) else { return Ok(launched) };
+        if !opts.wait {
+            return Ok(launched);
+        }
+        let info: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| CliError::new("relaunch", format!("{RELAUNCH_FILE}: {e}")))?;
+        let glade = info.get("glade").and_then(|g| g.as_str()).unwrap_or_default();
+        if glade.len() != 36 || !glade.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            return Err(CliError::new("relaunch", format!("{RELAUNCH_FILE} names no glade")));
+        }
+        let script = run_dir.join(LOAD_GLADE_FILE);
+        fs::write(
+            &script,
+            format!("[\n    LoadSession(id: \"{glade}\", ignore_snapshot: false, skip_last_commands: 0),\n]\n"),
+        )
+        .map_err(|e| CliError::new("io", e.to_string()))?;
+        let host = info.get("host_name").and_then(|h| h.as_str()).unwrap_or("the host");
+        if opts.notify {
+            eprintln!("tgcoop: {host}'s glade is copied; starting the game again in it");
+        }
+        args = base_args.clone();
+        args.push("--mc".into());
+        args.push(script.to_string_lossy().into_owned());
+        env = base_env.iter().filter(|(k, _)| k != "TGCOOP_JOIN_STEAM").cloned().collect();
+        env.push(("TGCOOP_RESUME".into(), info.to_string()));
+    }
 }
 
 fn spawn(
@@ -144,13 +208,20 @@ fn spawn(
     // anything in the owner's real data folder. Either failure kills it hard: a graceful
     // stop makes the game save, which is the very write the check exists to prevent.
     let guard = isolated_home.and_then(|_| testbed::real_home().map(|h| testbed::game_data_dir(&h)));
-    if let Err(e) = verify_startup(&mut child, &log, log_len_before, agent.is_some(), guard.as_deref()) {
+    // The agent may end the game on purpose early (to restart it into a received glade):
+    // that exit is announced by the relaunch file.
+    let planned_exit = opts.extra_env.iter().find(|(k, _)| k == "TGCOOP_RELAUNCH").map(|(_, v)| PathBuf::from(v));
+    if let Err(e) = verify_startup(&mut child, &log, log_len_before, agent.is_some(), guard.as_deref(), planned_exit.as_deref()) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(e);
     }
     let exit_code = if opts.wait {
-        child.wait().ok().and_then(|s| s.code())
+        if opts.notify {
+            follow_session(&mut child, &log, log_len_before)
+        } else {
+            child.wait().ok().and_then(|s| s.code())
+        }
     } else {
         None
     };
@@ -199,8 +270,12 @@ fn preload_link(agent: &Path) -> Result<PathBuf, CliError> {
     let dir = runtime.join("tgcoop");
     fs::create_dir_all(&dir).map_err(|e| CliError::new("io", e.to_string()))?;
     let link = dir.join(agent_file_name());
-    let _ = fs::remove_file(&link);
-    std::os::unix::fs::symlink(agent, &link).map_err(|e| CliError::new("io", e.to_string()))?;
+    // Replaced atomically (a link under a private name, renamed over): two launches at
+    // once must not trip over each other's remove-then-create.
+    let tmp = dir.join(format!(".{}.{}", agent_file_name(), std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(agent, &tmp).map_err(|e| CliError::new("io", e.to_string()))?;
+    fs::rename(&tmp, &link).map_err(|e| CliError::new("io", e.to_string()))?;
     let text = link.to_string_lossy();
     if text.contains([' ', ':', '\t']) {
         return Err(violation("bad-preload-path", format!("`{text}` contains a space or colon")));
@@ -222,6 +297,57 @@ fn platform_env(_cmd: &mut Command, _isolated_home: Option<&Path>, _agent: Optio
     Err(CliError::new("unsupported", "launching is implemented for Linux and Windows"))
 }
 
+/// Agent log lines a player wants to see while playing (who joined, what failed).
+const SESSION_EVENTS: &[&str] = &[
+    "joinable through Steam",
+    "Steam ready",
+    "joining ",
+    "hosting",
+    "is joining",
+    "sent the glade",
+    "receiving",
+    "glade is installed",
+    "welcomed by",
+    "the session is live",
+    "is in the session",
+    " left",
+    "refused",
+    "could not",
+    "cannot",
+    "DIVERGED",
+    "disconnected",
+    "agent not started",
+    "FAILED",
+    "invite",
+];
+
+/// Waits for the game, printing the session's events from the agent's log.
+fn follow_session(child: &mut std::process::Child, log: &Path, from: u64) -> Option<i32> {
+    let mut seen = from as usize;
+    loop {
+        if let Ok(bytes) = fs::read(log)
+            && bytes.len() > seen
+        {
+            let new = String::from_utf8_lossy(&bytes[seen..]).into_owned();
+            if let Some(end) = new.rfind('\n') {
+                for line in new[..=end].lines() {
+                    // "<ms> tgcoop[<pid>] <message>"
+                    let msg = line.splitn(3, ' ').nth(2).unwrap_or(line);
+                    if SESSION_EVENTS.iter().any(|k| msg.contains(k)) {
+                        eprintln!("tgcoop: {msg}");
+                    }
+                }
+                seen += end + 1;
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(500)),
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Start-up checks, polled until VERIFY_SECS: the agent's "loaded" line appears in its
 /// log (when an agent was requested), and no open file of the game lies in the owner's
 /// real data folder.
@@ -231,11 +357,15 @@ fn verify_startup(
     log_from: u64,
     want_agent: bool,
     real_data: Option<&Path>,
+    planned_exit: Option<&Path>,
 ) -> Result<(), CliError> {
     let start = std::time::Instant::now();
     let mut agent_seen = !want_agent;
     while start.elapsed().as_secs() < VERIFY_SECS {
         if let Ok(Some(status)) = child.try_wait() {
+            if planned_exit.is_some_and(Path::exists) {
+                return Ok(());
+            }
             return Err(CliError::new("exited", format!("the game exited during start-up ({status})")));
         }
         if let Some(real) = real_data

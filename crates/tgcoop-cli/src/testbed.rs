@@ -150,6 +150,7 @@ pub fn process_alive(pid: u32) -> bool {
 /// Settings a testbed's game starts with, applied over a copy of the owner's settings:
 /// a window instead of fullscreen, silence, no crash reports to the developers (a
 /// modded game's crashes are not theirs), no splash or welcome screen, a fixed time of day.
+#[cfg(any(target_os = "linux", test))]
 const TEST_SETTINGS: &[(&str, &str)] = &[
     ("fullscreen", "false"),
     ("windowed_resolution", "(1280, 720)"),

@@ -154,6 +154,53 @@ unsafe fn wr<T>(base: *mut u8, off: usize, v: T) {
     unsafe { (base.add(off) as *mut T).write(v) }
 }
 
+/// The 40 bytes of step `i` of the live chain (to tell a redo from a new step).
+pub(crate) unsafe fn step_bits(history: *mut u8, i: usize) -> Option<MultiEditBits> {
+    // SAFETY: pointers come from history_process's own parameters; `i` is checked.
+    unsafe {
+        let len: usize = rd(history, CHAIN_LEN);
+        (i < len).then(|| (rd::<*const MultiEditBits>(history, CHAIN_PTR)).add(i).read())
+    }
+}
+
+/// The game's JSON for step `i` of the live chain, written by the game's own
+/// `<MultiEdit as Serialize>::serialize` (called through the capture hook's trampoline,
+/// so the capture hook does not see it) into a fresh `Vec<u8>`.
+pub(crate) unsafe fn step_json(history: *mut u8, i: usize) -> Result<String, String> {
+    use crate::capture::GameVecU8;
+    let serialize = crate::capture::trampoline();
+    if serialize == 0 {
+        return Err("the step serializer is not hooked".into());
+    }
+    // SAFETY: as step_bits; the serializer's signature is the capture detour's:
+    // (&MultiEdit, &mut Serializer { writer: &mut Vec<u8> }) -> Result<(), Error> (null = Ok).
+    unsafe {
+        let len: usize = rd(history, CHAIN_LEN);
+        if i >= len {
+            return Err(format!("no step {i} (chain of {len})"));
+        }
+        let step = (rd::<*const u8>(history, CHAIN_PTR)).add(i * size_of::<MultiEditBits>());
+        let mut out = GameVecU8 { cap: 0, ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(), len: 0 };
+        let mut writer: *mut GameVecU8 = &mut out;
+        let call: extern "C" fn(*const u8, *mut *mut GameVecU8) -> *mut u8 = std::mem::transmute(serialize);
+        let err = call(step, &mut writer);
+        let text = std::slice::from_raw_parts(out.ptr, out.len).to_vec();
+        if out.cap != 0 {
+            // The game grew the buffer with its allocator, which is the System allocator:
+            // the same heap ours frees into.
+            std::alloc::GlobalAlloc::dealloc(
+                &std::alloc::System,
+                out.ptr as *mut u8,
+                std::alloc::Layout::from_size_align_unchecked(out.cap, 1),
+            );
+        }
+        if !err.is_null() {
+            return Err(format!("the game could not serialize step {i}"));
+        }
+        String::from_utf8(text).map_err(|_| format!("step {i}: the game wrote invalid UTF-8"))
+    }
+}
+
 /// Live History facts for `status`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HistoryView {

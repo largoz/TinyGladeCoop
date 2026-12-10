@@ -8,11 +8,15 @@
 //! {"token": "...", "cmd": "status"}
 //! {"token": "...", "cmd": "undo"} | {"token": "...", "cmd": "redo"}        (as the local player)
 //! {"token": "...", "cmd": "apply", "step": {...}, "as_local": false}
+//! {"token": "...", "cmd": "join", "steam_id": "7656..."}                  (join that player's game)
+//! {"token": "...", "cmd": "invite"}                                       (Steam overlay invite dialog)
 //! ```
 //!
 //! `apply` without `as_local` treats the step as a peer's (applied, not sent on); with
 //! `as_local` it stands for the local player's stroke (applied and sent to the session),
-//! which lets tests drive the network without input.
+//! which lets tests drive the network without input. `"as_player": true` (with `undo`,
+//! `redo` or `apply`) changes the history the way the player would, without telling the
+//! history tracker: the tracker must find the change and send it, as for real input.
 //!
 //! Jobs that touch the game run on the main thread inside `history_process`; the
 //! network queues remote entries here too.
@@ -47,7 +51,18 @@ struct Job {
     action: Action,
     /// The local player's: send it to the session once done.
     forward: bool,
+    /// Another player's (from the session): runs only while the session's glade is open.
+    remote: bool,
+    /// Stands in for the local player (tests): the history tracker is not told about it,
+    /// so it must find the change itself, as it finds a real player's.
+    as_player: bool,
     reply: Option<mpsc::Sender<Result<Value, String>>>,
+}
+
+impl Job {
+    fn remote(action: Action) -> Self {
+        Job { action, forward: false, remote: true, as_player: false, reply: None }
+    }
 }
 
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
@@ -59,26 +74,28 @@ pub(crate) fn publish_view(v: HistoryView) {
     *VIEW.lock().unwrap() = Some(v);
 }
 
+/// No job waits (the host copies its glade for a joiner only then).
+pub(crate) fn queue_is_empty() -> bool {
+    QUEUE.lock().unwrap().is_empty()
+}
+
 /// A peer's step, from the network.
 pub(crate) fn enqueue_remote_step(json: Vec<u8>) {
-    QUEUE.lock().unwrap().push_back(Job { action: Action::Apply(json), forward: false, reply: None });
+    QUEUE.lock().unwrap().push_back(Job::remote(Action::Apply(json)));
 }
 
 /// A peer's undo or redo, from the network.
 pub(crate) fn enqueue_remote_action(action: HistoryAction) {
-    QUEUE.lock().unwrap().push_back(Job { action: Action::History(action), forward: false, reply: None });
+    QUEUE.lock().unwrap().push_back(Job::remote(Action::History(action)));
 }
 
 /// Undo local entries the session will not have (see session::Effect::Rollback). Queued
 /// at the front: they must run before any entry that arrived after them.
 pub(crate) fn enqueue_rollback(actions: Vec<HistoryAction>, cut_future: bool) {
     let mut q = QUEUE.lock().unwrap();
-    let mut jobs: Vec<Job> = actions
-        .into_iter()
-        .map(|a| Job { action: Action::History(a), forward: false, reply: None })
-        .collect();
+    let mut jobs: Vec<Job> = actions.into_iter().map(|a| Job::remote(Action::History(a))).collect();
     if cut_future {
-        jobs.push(Job { action: Action::CutFuture, forward: false, reply: None });
+        jobs.push(Job::remote(Action::CutFuture));
     }
     for job in jobs.into_iter().rev() {
         q.push_front(job);
@@ -92,58 +109,72 @@ fn cmd_of(action: HistoryAction) -> u32 {
     }
 }
 
-/// Carries out queued jobs. Called on the main thread from `history_process`.
-pub(crate) fn drain_on_main(history: *mut u8, pending: *mut u8, view: HistoryView) {
-    let mut queue = QUEUE.lock().unwrap();
-    while let Some(job) = queue.front() {
-        if view.recording {
-            break; // the local player is mid-stroke: the game owns the history now
-        }
-        let result = match &job.action {
-            Action::History(action) => {
-                if matches!(action, HistoryAction::Undo | HistoryAction::Redo) && view.pending > 0 {
-                    break;
-                }
-                REMOTE_ACTIONS.fetch_add(u64::from(!job.forward), Ordering::Relaxed);
-                // SAFETY: pointers are history_process's own resources for this call.
-                unsafe { apply::queue_cmd(pending, cmd_of(*action)) }.map(|_| json!({"queued": format!("{action:?}")}))
-            }
-            Action::CutFuture => {
-                if view.pending > 0 {
-                    break; // the rollback's undos must have run first
-                }
-                // SAFETY: as above.
-                unsafe { apply::cut_future(history) };
-                Ok(json!({"cut_future": true}))
-            }
-            Action::Apply(step) => {
-                if view.pending > 0 {
-                    break; // let the game finish its queued commands first
-                }
-                // SAFETY: as above.
-                let r = unsafe { apply::apply_step(history, pending, step) };
-                if r.is_ok() {
-                    APPLIED.fetch_add(1, Ordering::Relaxed);
-                }
-                r.map(|len| json!({"applied": true, "chain_len": len}))
-            }
-        };
-        let job = queue.pop_front().expect("front exists");
-        match &result {
-            Ok(_) if job.forward => match &job.action {
-                Action::History(a) => net::local_action(*a),
-                Action::Apply(step) => net::local_step(step),
-                Action::CutFuture => {}
-            },
-            Ok(_) => {}
-            Err(e) => log::line(&format!("job failed: {e}")),
-        }
-        if let Some(reply) = job.reply {
-            let _ = reply.send(result);
-        }
-        // One game-changing job per frame: its command runs in this history_process call.
-        break;
+/// Carries out the next queued job, if the game is ready for it. Called on the game's
+/// history thread from `history_process`. Returns the chain's (length, index) before
+/// the job and what the job will make it, when it changed the history.
+pub(crate) fn drain_on_main(history: *mut u8, pending: *mut u8, view: HistoryView) -> Option<((usize, i32), (usize, i32))> {
+    if view.recording || view.pending > 0 {
+        return None; // mid-stroke, or the game's own commands first
     }
+    // Asked before taking the queue: the network takes its lock first, then the queue's.
+    let live = net::tracking();
+    let job = {
+        let mut queue = QUEUE.lock().unwrap();
+        let ready = match queue.front() {
+            None => false,
+            Some(j) if j.remote => live,
+            Some(_) => true,
+        };
+        if !ready {
+            return None;
+        }
+        queue.pop_front()?
+    };
+    let (len, index) = (view.chain_len, view.chain_index);
+    let mut after = None;
+    let result = match &job.action {
+        Action::History(action) => {
+            REMOTE_ACTIONS.fetch_add(u64::from(job.remote), Ordering::Relaxed);
+            after = Some(match action {
+                HistoryAction::Undo => (len, index - 1),
+                HistoryAction::Redo => (len, index + 1),
+            });
+            // SAFETY: pointers are history_process's own resources for this call.
+            unsafe { apply::queue_cmd(pending, cmd_of(*action)) }.map(|_| json!({"queued": format!("{action:?}")}))
+        }
+        Action::CutFuture => {
+            after = Some(((index + 1) as usize, index));
+            // SAFETY: as above.
+            unsafe { apply::cut_future(history) };
+            Ok(json!({"cut_future": true}))
+        }
+        Action::Apply(step) => {
+            // SAFETY: as above.
+            let r = unsafe { apply::apply_step(history, pending, step) };
+            if r.is_ok() {
+                APPLIED.fetch_add(1, Ordering::Relaxed);
+                // Future dropped, the step appended, then redone.
+                after = Some(((index + 2) as usize, index + 1));
+            }
+            r.map(|len| json!({"applied": true, "chain_len": len}))
+        }
+    };
+    match &result {
+        Ok(_) if job.forward => match &job.action {
+            Action::History(a) => net::local_action(*a),
+            Action::Apply(step) => net::local_step(step),
+            Action::CutFuture => {}
+        },
+        Ok(_) => {}
+        Err(e) => log::line(&format!("job failed: {e}")),
+    }
+    if let Some(reply) = job.reply {
+        let _ = reply.send(result);
+    }
+    if job.as_player {
+        return None;
+    }
+    after.map(|a| ((len, index), a))
 }
 
 pub(crate) fn start() {
@@ -194,6 +225,21 @@ fn handle(stream: TcpStream, token: &str) -> std::io::Result<()> {
 fn dispatch(req: &Value) -> Value {
     let (action, forward) = match req.get("cmd").and_then(Value::as_str) {
         Some("status") => return json!({"ok": true, "data": status()}),
+        Some("join") => {
+            return match req.get("steam_id").and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or(v.as_u64())) {
+                Some(id) => {
+                    net::join_steam(id);
+                    json!({"ok": true, "data": {"joining": id.to_string()}})
+                }
+                None => json!({"ok": false, "error": "join needs \"steam_id\""}),
+            };
+        }
+        Some("invite") => {
+            return match crate::steam::open_invite_dialog() {
+                Ok(()) => json!({"ok": true, "data": {"invite_dialog": "opened in the game (Steam overlay)"}}),
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+        }
         Some("undo") => (Action::History(HistoryAction::Undo), true),
         Some("redo") => (Action::History(HistoryAction::Redo), true),
         Some("apply") => match req.get("step") {
@@ -205,8 +251,10 @@ fn dispatch(req: &Value) -> Value {
         },
         other => return json!({"ok": false, "error": format!("unknown cmd {other:?}")}),
     };
+    let as_player = req.get("as_player").and_then(Value::as_bool).unwrap_or(false);
+    let forward = forward && !as_player;
     let (tx, rx) = mpsc::channel();
-    QUEUE.lock().unwrap().push_back(Job { action, forward, reply: Some(tx) });
+    QUEUE.lock().unwrap().push_back(Job { action, forward, remote: false, as_player, reply: Some(tx) });
     match rx.recv_timeout(MAIN_THREAD_WAIT) {
         Ok(Ok(data)) => json!({"ok": true, "data": data}),
         Ok(Err(e)) => json!({"ok": false, "error": e}),
@@ -230,6 +278,6 @@ fn status() -> Value {
         "remote_actions": REMOTE_ACTIONS.load(Ordering::Relaxed),
         "local_actions": history::local_actions(),
         "queued": QUEUE.lock().unwrap().len(),
-        "net": { "role": net::role_name(), "peers": net::peers(), "diverged": net::diverged() },
+        "net": net::status(),
     })
 }

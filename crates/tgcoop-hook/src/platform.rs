@@ -71,6 +71,54 @@ mod imp {
         }
         Ok(())
     }
+
+    /// Protection of the mapping that holds `addr`, from /proc/self/maps.
+    fn protection_of(addr: usize) -> Option<libc::c_int> {
+        let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+        for line in maps.lines() {
+            let mut parts = line.split_whitespace();
+            let (range, perms) = (parts.next()?, parts.next()?);
+            let (a, b) = range.split_once('-')?;
+            let (a, b) = (usize::from_str_radix(a, 16).ok()?, usize::from_str_radix(b, 16).ok()?);
+            if a <= addr && addr < b {
+                let p = perms.as_bytes();
+                let mut prot = 0;
+                if p[0] == b'r' {
+                    prot |= libc::PROT_READ;
+                }
+                if p[1] == b'w' {
+                    prot |= libc::PROT_WRITE;
+                }
+                if p[2] == b'x' {
+                    prot |= libc::PROT_EXEC;
+                }
+                return Some(prot);
+            }
+        }
+        None
+    }
+
+    /// Replaces an aligned pointer in data that may be read-only (an import slot after
+    /// RELRO): one aligned store, so a thread reading it sees the old or the new value.
+    ///
+    /// # Safety
+    /// `addr` must be a mapped, 8-aligned pointer slot.
+    pub unsafe fn write_pointer(addr: usize, value: usize) -> Result<(), ()> {
+        let page = page_size();
+        let start = addr & !(page - 1);
+        let old = protection_of(addr).ok_or(())?;
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            if libc::mprotect(start as *mut libc::c_void, page, old | libc::PROT_WRITE) != 0 {
+                return Err(());
+            }
+            std::sync::atomic::AtomicUsize::from_ptr(addr as *mut usize).store(value, std::sync::atomic::Ordering::SeqCst);
+            if libc::mprotect(start as *mut libc::c_void, page, old) != 0 {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -138,6 +186,25 @@ mod imp {
         }
         Ok(())
     }
+
+    /// Replaces an aligned pointer in data that may be read-only (an import slot): one
+    /// aligned store, so a thread reading it sees the old or the new value.
+    ///
+    /// # Safety
+    /// `addr` must be a mapped, 8-aligned pointer slot.
+    pub unsafe fn write_pointer(addr: usize, value: usize) -> Result<(), ()> {
+        let mut old = 0;
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            if VirtualProtect(addr as *const _, 8, PAGE_READWRITE, &mut old) == 0 {
+                return Err(());
+            }
+            std::sync::atomic::AtomicUsize::from_ptr(addr as *mut usize).store(value, std::sync::atomic::Ordering::SeqCst);
+            let mut ignored = 0;
+            VirtualProtect(addr as *const _, 8, old, &mut ignored);
+        }
+        Ok(())
+    }
 }
 
-pub use imp::{alloc_near, make_executable, write_code};
+pub use imp::{alloc_near, make_executable, write_code, write_pointer};

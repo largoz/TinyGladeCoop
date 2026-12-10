@@ -109,18 +109,46 @@ types also follows from compiling the same versions with the same rustc.
 
 ## Networking
 
-- Steam: a lobby per session (friends join from the Steam overlay or an invite), traffic
-  through `ISteamNetworkingMessages` (Valve's relay, no port forwarding), all under the
-  game's own app id. The game pumps callbacks by manual dispatch, so the agent sees them by
-  wrapping `SteamAPI_ManualDispatch_GetNextCallback` (an import: interposed by the loader).
-- Direct IP: for LAN, VPN and the automated tests on one machine.
+- **Order:** the host orders every entry (step, undo, redo); clients propose theirs with
+  the order they assumed, and roll back what loses a race (`tgcoop_core::session`).
+- **Local entries** are read from the edit chain on the game's history thread
+  (`history_process`): a new step at the top (written as JSON by the game's own
+  `<MultiEdit as Serialize>::serialize`), the index moving back (undo) or into an
+  untouched future (redo). Ordering them there, not from the autosave thread, keeps a
+  glade copy and the order in step.
+- **Joining:** the joiner says hello without a resume point; on its history thread the
+  host builds a copy of the open glade (its `history.json` with the live chain and no
+  snapshots, plus `meta.json` and the pictures) at the current point of the order, and
+  sends it in pieces. The joiner installs it as a new glade (`saves/<new uuid>`), writes
+  `relaunch.json`, and quits the game (SIGTERM / WM_CLOSE: the game saves and exits).
+  `tgcoop` starts the game again with `--mc <script>` whose `LoadSession(id: ...)` opens
+  that glade (the game's own start-up script), and the agent resumes: the host welcomes it
+  at the copy's point and sends every entry ordered since.
+- **Gate:** while a session runs, entries are sent and applied only when the session's
+  glade is the open one (the game holds `tmp/session-locks/<uuid>.lock` open for it).
+- **Steam:** rich presence `connect = "+tgcoop_join <steam id>"` makes a player joinable
+  (friends list "Join game", "Invite to game", or `tgcoop agent invite` for the overlay
+  dialog). The game pumps Steam callbacks by manual dispatch through one import slot of
+  `SteamAPI_ManualDispatch_GetNextCallback` (Linux GOT, Windows IAT); the agent swaps that
+  slot for a wrapper that sees `GameRichPresenceJoinRequested_t` (337) and
+  `SteamNetworkingMessagesSessionRequest_t` (1251, accepted for friends). Traffic is
+  `ISteamNetworkingMessages` on channel 7, reliable, fragmented above 400 KiB.
+- **Direct TCP:** LAN, VPN and the automated tests on one machine.
+- **Build check:** peers must report the same Steam build id of the game.
+
+## Plan
+
+- An **Invite** button in the game's main menu (below Continue / New / Load), opening
+  Steam's invite dialog; its label follows the game's language (English by default,
+  Ukrainian when the game is in Ukrainian; owner, 2026-12-10). Needs the game's own UI
+  framework (`toolbar::mei`) read first; until then invites go through the Steam overlay
+  or friends list, and `tgcoop invite`.
+- Per-player undo (deferred by the owner: one shared history for now).
 
 ## Unknowns
 
-- Whether two copies of the game run at once on one PC and one Steam account.
-- Whether `XDG_DATA_HOME` moves the game's data folder on Linux.
+- Steam P2P between two accounts (untested: one account here).
+- Whether `WM_CLOSE` makes the Windows game save and quit like SIGTERM does on Linux.
 - What the game's package integrity check (`tg-integrity-report`, `tg-package-integrity`)
   does when a library is injected.
-- The Windows executable: whether a PDB ships with it; otherwise hook addresses come from
-  byte signatures matched against the Linux build's named functions.
 - A macOS build.

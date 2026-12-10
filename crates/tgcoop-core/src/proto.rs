@@ -2,13 +2,32 @@
 //! [`PROTOCOL`] is refused in the handshake rather than half understood.
 //!
 //! Transport-neutral: messages are serialized to one JSON line each, whatever carries
-//! them (TCP now; Steam networking later). Steps travel as the game's own JSON.
+//! them (TCP, or one Steam networking message each). Steps travel as the game's own JSON.
+//!
+//! Joining (see `session`): a client without the host's glade says so in its `Hello`;
+//! the host sends the glade as `GladePart`s and a `GladeDone` naming the session and
+//! the first entry the glade does not contain. The client installs the glade, restarts
+//! its game into it and says `Hello` again with a `Resume`; the host answers `Welcome`
+//! and every entry from that point on.
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 /// Bumped on any incompatible change to [`Msg`].
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
+
+/// Largest piece of a glade file in one [`Msg::GladePart`] (before base64): keeps every
+/// message well under Steam's 512 KiB limit for one reliable message.
+pub const GLADE_PART_BYTES: usize = 256 * 1024;
+
+/// A client that already holds the host's glade, picking up the session's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resume {
+    /// The host's session the glade came from.
+    pub session: String,
+    /// The first entry of the session's order the glade does not contain.
+    pub next_seq: u64,
+}
 
 /// A player in a session; the host is always 0.
 pub type PlayerId = u32;
@@ -48,13 +67,25 @@ pub enum Msg {
     Hello {
         protocol: u32,
         agent: String,
-        /// Identity of the game build (executable SHA-256 or ELF build id).
+        /// Identity of the game build: Steam's build id of the game when known (the same
+        /// on every platform), else the executable's own build id.
         build: String,
         name: String,
+        /// `None`: the client does not have the host's glade and asks for it.
+        #[serde(default)]
+        resume: Option<Resume>,
     },
-    /// Host → client: accepted. `next_seq` is the sequence number the next ordered entry
-    /// will carry.
-    Welcome { player: PlayerId, next_seq: u64 },
+    /// Host → client: accepted. `next_seq` is the sequence number of the next entry the
+    /// client will receive (the host sends every entry from the client's resume point).
+    Welcome {
+        player: PlayerId,
+        next_seq: u64,
+        #[serde(default)]
+        session: String,
+        /// The host player's name.
+        #[serde(default)]
+        host_name: String,
+    },
     /// Host → client: refused, with the reason; the host closes the connection.
     Reject { reason: String },
     /// Client → host: an entry the client's player made, numbered by the client.
@@ -72,6 +103,26 @@ pub enum Msg {
         /// The origin's `local_seq` of this entry (lets the origin recognize its own).
         origin_seq: u64,
         entry: Entry,
+    },
+    /// Host → a joining client: a piece of one file of the host's glade folder.
+    GladePart {
+        /// File name inside the glade folder (`history.json`, `meta.json`, ...).
+        path: String,
+        offset: u64,
+        /// The bytes, base64.
+        data: String,
+    },
+    /// Host → a joining client: the glade is complete.
+    GladeDone {
+        session: String,
+        /// The first entry of the session's order the glade does not contain.
+        base_seq: u64,
+        /// Total bytes of all parts, to check nothing was lost.
+        bytes: u64,
+        /// The edit chain the glade holds (length, current index), to check the load.
+        chain_len: u64,
+        chain_index: i64,
+        host_name: String,
     },
     Ping,
     Pong,
@@ -113,8 +164,24 @@ mod tests {
     #[test]
     fn messages_round_trip_through_one_line() {
         let msgs = [
-            Msg::Hello { protocol: PROTOCOL, agent: "0.1.0".into(), build: "abc".into(), name: "b".into() },
-            Msg::Welcome { player: 1, next_seq: 7 },
+            Msg::Hello { protocol: PROTOCOL, agent: "0.1.0".into(), build: "abc".into(), name: "b".into(), resume: None },
+            Msg::Hello {
+                protocol: PROTOCOL,
+                agent: "0.1.0".into(),
+                build: "abc".into(),
+                name: "b".into(),
+                resume: Some(Resume { session: "s1".into(), next_seq: 4 }),
+            },
+            Msg::Welcome { player: 1, next_seq: 7, session: "s1".into(), host_name: "h".into() },
+            Msg::GladePart { path: "history.json".into(), offset: 0, data: "e30=".into() },
+            Msg::GladeDone {
+                session: "s1".into(),
+                base_seq: 3,
+                bytes: 2,
+                chain_len: 14,
+                chain_index: 11,
+                host_name: "h".into(),
+            },
             Msg::Reject { reason: "no".into() },
             Msg::Propose { local_seq: 3, based_on: 5, entry: step(r#"{"edits":[{"Tree":{"Place":{"index":1}}}]}"#) },
             Msg::Rejected { local_seq: 3 },

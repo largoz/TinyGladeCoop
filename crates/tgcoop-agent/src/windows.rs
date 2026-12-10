@@ -49,13 +49,42 @@ fn run() -> Result<(), String> {
     ));
     // SAFETY: the main module's handle is its base address; its headers are mapped.
     let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
-    let image_base = unsafe { image_base(base) }.ok_or("cannot read the executable's PE header")?;
-    // Symbol addresses are image base + RVA; the module may be loaded elsewhere (ASLR).
-    crate::start(&exe, base.wrapping_sub(image_base))
+    let size = unsafe { image_size(base) }.ok_or("cannot read the executable's PE header")?;
+    // Symbol addresses are the file's ImageBase + RVA; the module may be loaded elsewhere
+    // (ASLR). The file's ImageBase is taken from the file: in memory the loader has
+    // rewritten the header's ImageBase to the actual base (first Windows run, 2026-12-10:
+    // reading it from memory gave a bias of 0 and the hooks read unmapped addresses).
+    crate::start(&exe, crate::Load::Module { base, size })
 }
 
-/// `OptionalHeader.ImageBase` of a PE32+ module mapped at `base`.
-unsafe fn image_base(base: usize) -> Option<usize> {
+/// Asks the game to save and quit, as when its window is closed: WM_CLOSE to every
+/// visible top-level window of this process.
+pub(crate) fn request_quit() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(f: unsafe extern "system" fn(*mut c_void, isize) -> i32, l: isize) -> i32;
+        fn GetWindowThreadProcessId(h: *mut c_void, pid: *mut u32) -> u32;
+        fn IsWindowVisible(h: *mut c_void) -> i32;
+        fn PostMessageW(h: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
+    }
+    unsafe extern "system" fn each(h: *mut c_void, _l: isize) -> i32 {
+        let mut pid = 0u32;
+        // SAFETY: plain window queries on a handle EnumWindows passed.
+        unsafe {
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == std::process::id() && IsWindowVisible(h) != 0 {
+                const WM_CLOSE: u32 = 0x0010;
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+        }
+        1
+    }
+    // SAFETY: documented call with a callback of the right type.
+    unsafe { EnumWindows(each, 0) };
+}
+
+/// `OptionalHeader.SizeOfImage` of a PE32+ module mapped at `base`.
+unsafe fn image_size(base: usize) -> Option<usize> {
     // SAFETY: reads within the mapped headers of the main module.
     unsafe {
         if *(base as *const [u8; 2]) != *b"MZ" {
@@ -65,11 +94,11 @@ unsafe fn image_base(base: usize) -> Option<usize> {
         if *(nt as *const [u8; 4]) != *b"PE\0\0" {
             return None;
         }
-        // Signature (4) + FileHeader (20) + OptionalHeader64: magic 0x20b, ImageBase at 24.
+        // Signature (4) + FileHeader (20) + OptionalHeader64: magic 0x20b, SizeOfImage at 56.
         let opt = nt + 4 + 20;
         if *(opt as *const u16) != 0x20b {
             return None;
         }
-        Some(*((opt + 24) as *const u64) as usize)
+        Some(*((opt + 56) as *const u32) as usize)
     }
 }
