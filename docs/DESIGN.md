@@ -140,6 +140,21 @@ types also follows from compiling the same versions with the same rustc.
   SDL2 (sdl2-compat over SDL3) picks on a Wayland desktop, the overlay shows but cannot be
   clicked or closed. As a second guard the agent opens the invite dialog only when the
   game's SDL reports `x11` (`SDL_GetCurrentVideoDriver`), else Steam's friends list.
+- **Invite format (0.3.3):** Steam appends a host's `connect` value to the game's command
+  line when an accepted invite starts the game, and the game's argument parser refuses
+  anything it does not know ("Invalid Launch Options: unexpected argument '+tgcoop_join'",
+  seen 2026-12-10). The value is therefore made of the game's own options:
+  `--skip-splash --panic-repro-rewind <host steam id>` (the rewind count is read only in
+  panic repro mode). Checked on a test copy: the old value stops the game with that
+  dialog, the new one reaches the glade. Agents still read the old value.
+  `tgcoop_core::steam::connect` holds the format.
+- **Started by Steam (0.3.3):** with Tiny Glade's launch options set to
+  `"<tgcoop>" steam %command%` (`tgcoop doctor` prints the line), Steam's Play button and
+  accepted invites go through tgcoop: it finds the game in Steam's command, takes the
+  invite out of the arguments and hands it to the agent (`TGCOOP_JOIN_STEAM`), keeps
+  Steam's environment (its overlay, and on Linux the sniper container Steam runs the game
+  in) and supervises the game as `play` does. tgcoop runs inside the sniper container
+  (checked); the game started that way is **not tested yet**.
 - **Direct TCP:** LAN, VPN and the automated tests on one machine.
 - **Build check:** peers must report the same Steam build id of the game.
 

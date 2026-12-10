@@ -308,3 +308,102 @@ mod tests {
         fs::remove_dir_all(&tmp).unwrap();
     }
 }
+
+/// The invite: Steam's rich-presence `connect` value of a host.
+///
+/// Steam hands it to a running game in its join callback, and appends it to the game's
+/// command line when the invite starts the game. The game's own argument parser refuses
+/// anything it does not know ("Invalid Launch Options: unexpected argument", seen
+/// 2026-12-10), so the value is made of the game's own options only:
+/// `--skip-splash --panic-repro-rewind <host steam id>`. The game reads the rewind count
+/// only in its panic repro mode (`--repro-panic`), never given here, so it just starts.
+pub mod connect {
+    const SKIP_SPLASH: &str = "--skip-splash";
+    const CARRIER: &str = "--panic-repro-rewind";
+    const REPRO: &str = "--repro-panic";
+    /// The value of 0.3.2 and before, which the game refuses on its command line.
+    const LEGACY: &str = "+tgcoop_join";
+
+    /// The `connect` value that invites friends to this host.
+    pub fn value(host: u64) -> String {
+        format!("{SKIP_SPLASH} {CARRIER} {host}")
+    }
+
+    /// The host a `connect` value names (this format or the legacy one).
+    pub fn host(connect: &str) -> Option<u64> {
+        let words: Vec<String> = connect.split_whitespace().map(str::to_owned).collect();
+        host_in_args(&words)
+    }
+
+    /// The host named on a game command line: Steam appended an invite to it.
+    pub fn host_in_args(args: &[String]) -> Option<u64> {
+        if args.iter().any(|a| a == REPRO) {
+            return None; // a real panic repro: the rewind count is the game's
+        }
+        let id = |i: usize| args.get(i + 1)?.parse::<u64>().ok().filter(|&id| id != 0);
+        args.iter().position(|a| a == CARRIER || a == LEGACY).and_then(id)
+    }
+
+    /// Splits Steam's game arguments into the invited host and the rest: the invite's words
+    /// (this format or the legacy one) are taken out.
+    pub fn split_invite(args: &[String]) -> (Option<u64>, Vec<String>) {
+        let host = host_in_args(args);
+        if host.is_none() && !args.iter().any(|a| a == LEGACY) {
+            return (None, args.to_vec());
+        }
+        let mut out = Vec::with_capacity(args.len());
+        let mut skip = 0;
+        for a in args {
+            if skip > 0 {
+                skip -= 1;
+            } else if a == LEGACY || (host.is_some() && a == CARRIER) {
+                skip = 1;
+            } else {
+                out.push(a.clone());
+            }
+        }
+        (host, out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn words(s: &str) -> Vec<String> {
+            s.split_whitespace().map(str::to_owned).collect()
+        }
+
+        #[test]
+        fn the_invite_names_the_host_in_both_formats() {
+            let id = 76561198000000042;
+            assert_eq!(host(&value(id)), Some(id));
+            assert_eq!(host("  +tgcoop_join 76561198000000001 "), Some(76561198000000001), "legacy");
+            assert_eq!(host("+connect_lobby 123"), None, "another game's invite");
+            assert_eq!(host("--skip-splash"), None);
+            assert_eq!(host("--panic-repro-rewind"), None);
+            assert_eq!(host("--panic-repro-rewind 0"), None);
+            assert_eq!(host("+tgcoop_join x"), None);
+        }
+
+        #[test]
+        fn a_command_line_from_steam_gives_the_host_unless_it_is_a_real_panic_repro() {
+            let game = "/games/Tiny Glade/tiny-glade";
+            let from_invite = words(&format!("{game} --skip-splash --panic-repro-rewind 76561198000000042"));
+            assert_eq!(host_in_args(&from_invite), Some(76561198000000042));
+            let repro = words(&format!("{game} --repro-panic /dump --panic-repro-rewind 3"));
+            assert_eq!(host_in_args(&repro), None);
+            assert_eq!(host_in_args(&words(game)), None);
+        }
+
+        #[test]
+        fn the_invite_is_taken_out_of_the_arguments_and_the_rest_kept() {
+            let (host, rest) = split_invite(&words("--fmod-asynchronous +tgcoop_join 76561198000000001 --mc x"));
+            assert_eq!((host, rest), (Some(76561198000000001), words("--fmod-asynchronous --mc x")));
+            let (host, rest) = split_invite(&words(&value(5)));
+            assert_eq!((host, rest), (Some(5), words("--skip-splash")));
+            let repro = words("--repro-panic /d --panic-repro-rewind 3");
+            assert_eq!(split_invite(&repro), (None, repro.clone()), "a real panic repro is left alone");
+            assert_eq!(split_invite(&[]), (None, vec![]));
+        }
+    }
+}

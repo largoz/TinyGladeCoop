@@ -150,6 +150,50 @@ pub fn play(game_dir: Option<&Path>, opts: LaunchOptions<'_>) -> Result<Report, 
     Ok(Report::new("tgcoop.play.v1", l, text))
 }
 
+/// The launch options line that makes Steam start the game through this tgcoop.
+pub fn steam_launch_options() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    Some(format!("\"{}\" steam %command%", exe.display()))
+}
+
+/// `tgcoop steam %command%`: Steam starts the game through tgcoop (the player put that in
+/// the game's launch options), so its Play button and accepted invites get the mod. The
+/// invite Steam appends to the game's arguments becomes the agent's join; Steam's own
+/// environment (its overlay, its runtime) is kept.
+pub fn steam(command: &[String]) -> Result<Report, CliError> {
+    let is_game = |a: &String| {
+        Path::new(a)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("tiny-glade") || n.eq_ignore_ascii_case("tiny-glade.exe"))
+    };
+    let at = command.iter().position(is_game).ok_or_else(|| {
+        CliError::new("no-game", format!("Steam's command names no Tiny Glade executable: {command:?}"))
+    })?;
+    if at > 0 {
+        eprintln!("tgcoop: ignoring what Steam put before the game: {:?}", &command[..at]);
+    }
+    let exe = Path::new(&command[at]);
+    let dir = exe.parent().ok_or_else(|| CliError::new("no-game", "the game path has no folder"))?;
+    let install = game::inspect(dir, None).map_err(|e| CliError::new("game", e.to_string()))?;
+    let (host, args) = tgcoop_core::steam::connect::split_invite(&command[at + 1..]);
+    let mut env = vec![(launch::FROM_STEAM_ENV.to_owned(), "1".to_owned())];
+    if let Some(h) = host {
+        env.push(("TGCOOP_JOIN_STEAM".into(), h.to_string()));
+    }
+    let run_dir = play_dir()?;
+    let l = launch::play(
+        &install,
+        &run_dir,
+        LaunchOptions { agent: None, no_agent: false, wait: true, extra_env: env, args, notify: false },
+    )?;
+    let mut text = format!("Tiny Glade ran (started by Steam): pid {}\n", l.pid);
+    if let Some(h) = host {
+        let _ = writeln!(text, "  invite   joined {h}");
+    }
+    Ok(Report::new("tgcoop.play.v1", l, text))
+}
+
 fn play_dir() -> Result<std::path::PathBuf, CliError> {
     testbed::tool_home()
         .map(|h| h.join("play"))
@@ -309,6 +353,11 @@ pub fn doctor(game_dir: Option<&Path>) -> Result<Report, CliError> {
     }
     for p in &problems {
         let _ = writeln!(text, "  skipped: {p}");
+    }
+    if let Some(line) = steam_launch_options() {
+        let _ = writeln!(text, "To start the game with the mod from Steam (its Play button, accepted invites),");
+        let _ = writeln!(text, "put this in Steam > Tiny Glade > Properties > Launch options:");
+        let _ = writeln!(text, "  {line}\n");
     }
     let ready = reports.iter().any(|r| matches!(r.verdict, Verdict::Ready | Verdict::Testing));
     let mut report = Report::new(

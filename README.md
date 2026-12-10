@@ -59,6 +59,7 @@ tgcoop analyze hooks <exe>                   resolve every hook point of data/ho
 tgcoop analyze symbols <exe> <text>          search the executable's symbols
 tgcoop analyze calls <exe> <function>        list the calls a function makes
 tgcoop analyze counter <exe> <function>      the field a function increments in place
+tgcoop steam %command%                       for Steam's launch options: Play and invites get the mod
 tgcoop testbed create|list|remove <name>     isolated copies of the game for tests
 tgcoop launch --testbed <name> [--wait]      start a testbed's game with the agent
 tgcoop stop --testbed <name>                 stop it

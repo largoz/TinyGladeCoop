@@ -110,6 +110,14 @@ enum Command {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Started by Steam: put `"<path to tgcoop>" steam %command%` in Tiny Glade's launch
+    /// options (Steam > Tiny Glade > Properties), and Steam's Play button and accepted
+    /// invites start the game with the mod
+    Steam {
+        /// The command Steam gives (%command%): the game and its arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
     /// Stop the game a testbed (or `tgcoop play`) started
     Stop {
         #[arg(long, required_unless_present = "play")]
@@ -349,6 +357,7 @@ fn main() {
                 ),
             )
         }
+        Command::Steam { command } => ("tgcoop.play.v1", commands::steam(&command)),
         Command::Agent { testbed, root, action } => {
             let mut extra = serde_json::Value::Null;
             let (cmd, file, as_local, as_player, steam_id) = match action {

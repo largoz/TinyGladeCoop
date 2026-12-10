@@ -41,9 +41,6 @@ const IDENTITY_SIZE: usize = 136;
 const MSG_PEER_IDENTITY: usize = 16;
 /// Largest piece sent as one Steam message (Steam's limit for one reliable message is 512 KiB).
 const FRAGMENT: usize = 400 * 1024;
-/// The rich presence `connect` value: "+tgcoop_join <steam id>". Steam hands it to the
-/// friend's game when they accept an invite or press "Join game".
-pub const CONNECT_PREFIX: &str = "+tgcoop_join";
 
 #[repr(C)]
 struct CallbackMsg {
@@ -277,9 +274,9 @@ fn on_callback(id: i32, param: *const u8, size: i32) {
 }
 
 /// The host's Steam id in a connect string `+tgcoop_join <id>`.
+/// The host an invite's `connect` value names (`tgcoop_core::steam::connect`).
 pub fn parse_connect(connect: &str) -> Option<u64> {
-    let rest = connect.trim().strip_prefix(CONNECT_PREFIX)?;
-    rest.split_whitespace().next()?.parse().ok().filter(|&id: &u64| id != 0)
+    tgcoop_core::steam::connect::host(connect)
 }
 
 fn identity(api: &Api, peer: u64) -> Identity {
@@ -330,7 +327,7 @@ pub fn build_id() -> Option<i32> {
 /// Friends can join this game (`true`) or not.
 pub fn set_joinable(on: bool) {
     let Some(a) = api() else { return };
-    let value = if on { format!("{CONNECT_PREFIX} {}", my_id()) } else { String::new() };
+    let value = if on { tgcoop_core::steam::connect::value(my_id()) } else { String::new() };
     let key = CString::new("connect").expect("no NUL");
     let value = CString::new(value).expect("no NUL");
     let status_key = CString::new("status").expect("no NUL");
@@ -371,7 +368,7 @@ pub fn open_invite_dialog() -> Result<(), String> {
     match invite_way()? {
         InviteWay::Overlay => {
             let a = api().ok_or("Steam is not ready")?;
-            let connect = CString::new(format!("{CONNECT_PREFIX} {}", my_id())).expect("no NUL");
+            let connect = CString::new(tgcoop_core::steam::connect::value(my_id())).expect("no NUL");
             // SAFETY: ready.
             unsafe { (a.invite_dialog)((a.friends)(), connect.as_ptr()) };
             Ok(())

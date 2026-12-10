@@ -54,6 +54,10 @@ pub struct LaunchOptions<'a> {
     pub notify: bool,
 }
 
+/// Set when Steam started the game through `tgcoop steam`: Steam's environment (its overlay
+/// in LD_PRELOAD, its runtime's libraries) is kept as it is.
+pub const FROM_STEAM_ENV: &str = "TGCOOP_FROM_STEAM";
+
 /// The file the agent writes when the game must restart into a received glade.
 const RELAUNCH_FILE: &str = "relaunch.json";
 /// The meta commander script that opens that glade at start-up.
@@ -252,13 +256,18 @@ fn platform_env(cmd: &mut Command, isolated_home: Option<&Path>, agent: Option<&
     }
     // The Steam overlay (Shift+Tab: friends, invites) is normally added by Steam when it
     // starts a game: its renderer library in LD_PRELOAD and its Vulkan layer switched on.
-    // The game is started here instead, so the same is done here.
-    let overlay = steam_overlay();
+    // The game is started here instead, so the same is done here, unless Steam started
+    // tgcoop itself (launch options): then its LD_PRELOAD is kept and only the agent added.
+    let from_steam = cmd.get_envs().any(|(k, v)| k == FROM_STEAM_ENV && v.is_some());
+    let overlay = if from_steam { None } else { steam_overlay() };
     let mut preload: Vec<String> = Vec::new();
     if let Some(agent) = agent {
         // LD_PRELOAD splits its list on spaces and colons, so the agent is reached
         // through a link at a path without either.
         preload.push(preload_link(agent)?.to_string_lossy().into_owned());
+    }
+    if from_steam && let Ok(inherited) = std::env::var("LD_PRELOAD") {
+        preload.extend(inherited.split([':', ' ']).filter(|p| !p.is_empty()).map(str::to_owned));
     }
     if let Some(renderer) = &overlay {
         preload.push(renderer.to_string_lossy().into_owned());
