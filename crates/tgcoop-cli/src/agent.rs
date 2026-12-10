@@ -52,8 +52,14 @@ pub fn command(
     as_local: bool,
     as_player: bool,
     steam_id: Option<&str>,
+    extra: Value,
 ) -> Result<Value, CliError> {
     let mut body = json!({ "cmd": cmd, "as_local": as_local, "as_player": as_player });
+    if let Value::Object(fields) = extra {
+        for (k, v) in fields {
+            body[k] = v;
+        }
+    }
     if let Some(s) = step {
         body["step"] = s;
     }

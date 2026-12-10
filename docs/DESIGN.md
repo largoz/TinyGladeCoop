@@ -138,11 +138,13 @@ types also follows from compiling the same versions with the same rustc.
 
 ## Plan
 
-- An **Invite** button in the game's main menu (below Continue / New / Load), opening
-  Steam's invite dialog; its label follows the game's language (English by default,
-  Ukrainian when the game is in Ukrainian; owner, 2026-12-10). Needs the game's own UI
-  framework (`toolbar::mei`) read first; until then invites go through the Steam overlay
-  or friends list, and `tgcoop invite`.
+- ~~An **Invite** button in the game's main menu~~: done (0.3). The agent hooks the closure
+  that builds the menu's Continue/New/Load column (`ui.main_menu_buttons`) and adds a
+  button with the game's own widget calls (`menu_button`, `decorate_hovered`, `on_click`,
+  `Node::used`); its label follows the game's language (`last_used_locale`: Ukrainian
+  "ЗАПРОСИТИ", else "INVITE"). Pressing it opens Steam's invite dialog, or Steam's friends
+  list when the overlay is off. Checked on a Linux test copy: drawn in both languages,
+  a click on it counts and a click elsewhere does not. Not yet seen on Windows.
 - Per-player undo (deferred by the owner: one shared history for now).
 
 ## Unknowns

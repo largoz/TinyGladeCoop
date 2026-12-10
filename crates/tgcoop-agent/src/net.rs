@@ -265,6 +265,12 @@ fn begin_client(key: Key, link: Link, host_name: String, resume: Option<ResumeIn
     link.send(&hello);
 }
 
+/// The main menu shows the Invite button: Steam is up and this game is not a guest in
+/// someone else's session.
+pub fn show_invite_button() -> bool {
+    steam::ready() && !matches!(&*NET.lock().unwrap(), State::Client(c) if !matches!(c.phase, Phase::Over))
+}
+
 /// Steam accepts a session request from this peer: the host this game is joining.
 pub fn accepts_peer(peer: u64) -> bool {
     matches!(&*NET.lock().unwrap(), State::Client(c) if c.host_key == Key::Steam(peer))

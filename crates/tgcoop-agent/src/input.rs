@@ -1,0 +1,159 @@
+//! Test input: keyboard and mouse events put into the game's SDL event queue
+//! (`SDL_PushEvent` of the SDL2 library the game loaded), for tests that must press keys
+//! or click the game's own UI without a real keyboard or mouse. Only the control
+//! channel uses it.
+//!
+//! Event layouts from SDL2's headers (SDL_events.h, SDL_keyboard.h): every event is a
+//! 56-byte union; keyboard {type, timestamp, windowID, state, repeat, pad, pad,
+//! keysym {scancode, sym, mod, unused}}; mouse motion {type, timestamp, windowID, which,
+//! state, x, y, xrel, yrel}; mouse button {type, timestamp, windowID, which, button,
+//! state, clicks, pad, x, y}.
+
+use std::ffi::{CString, c_void};
+
+const SDL_KEYDOWN: u32 = 0x300;
+const SDL_KEYUP: u32 = 0x301;
+const SDL_MOUSEMOTION: u32 = 0x400;
+const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
+const SDL_MOUSEBUTTONUP: u32 = 0x402;
+const SDL_BUTTON_LEFT: u8 = 1;
+
+#[repr(C, align(8))]
+struct Event([u8; 56]);
+
+impl Event {
+    fn new(kind: u32, window: u32) -> Self {
+        let mut e = Event([0; 56]);
+        e.put_u32(0, kind);
+        e.put_u32(8, window);
+        e
+    }
+    fn put_u32(&mut self, at: usize, v: u32) {
+        self.0[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+struct Sdl {
+    push: unsafe extern "C" fn(*mut Event) -> i32,
+    keyboard_focus: unsafe extern "C" fn() -> *mut c_void,
+    window_id: unsafe extern "C" fn(*mut c_void) -> u32,
+    window_from_id: unsafe extern "C" fn(u32) -> *mut c_void,
+}
+
+fn lookup(name: &str) -> usize {
+    let sym = CString::new(name).expect("no NUL");
+    #[cfg(unix)]
+    // SAFETY: dlsym over libraries the process already loaded (RTLD_NOLOAD loads nothing).
+    // The game opens SDL2 with RTLD_LOCAL, so it is looked up by its library name too.
+    unsafe {
+        let global = libc::dlsym(libc::RTLD_DEFAULT, sym.as_ptr()) as usize;
+        if global != 0 {
+            return global;
+        }
+        for lib in ["libSDL2-2.0.so.0", "libSDL2-2.0.so", "libSDL2.so"] {
+            let name = CString::new(lib).expect("no NUL");
+            let h = libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+            if !h.is_null() {
+                let p = libc::dlsym(h, sym.as_ptr()) as usize;
+                libc::dlclose(h);
+                if p != 0 {
+                    return p;
+                }
+            }
+        }
+        0
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        }
+        let dll: Vec<u16> = "SDL2.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: only reads the export table of a library the game loaded.
+        unsafe {
+            let m = GetModuleHandleW(dll.as_ptr());
+            if m.is_null() { 0 } else { GetProcAddress(m, sym.as_ptr() as *const u8) as usize }
+        }
+    }
+}
+
+fn sdl() -> Result<Sdl, String> {
+    let get = |n: &str| match lookup(n) {
+        0 => Err(format!("the game's SDL has no {n}")),
+        p => Ok(p),
+    };
+    // SAFETY: SDL2's exported functions with these C signatures.
+    unsafe {
+        Ok(Sdl {
+            push: std::mem::transmute::<usize, unsafe extern "C" fn(*mut Event) -> i32>(get("SDL_PushEvent")?),
+            keyboard_focus: std::mem::transmute::<usize, unsafe extern "C" fn() -> *mut c_void>(get("SDL_GetKeyboardFocus")?),
+            window_id: std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void) -> u32>(get("SDL_GetWindowID")?),
+            window_from_id: std::mem::transmute::<usize, unsafe extern "C" fn(u32) -> *mut c_void>(get("SDL_GetWindowFromID")?),
+        })
+    }
+}
+
+/// The game's window: the one with keyboard focus, else the first that exists.
+fn window(s: &Sdl) -> Result<u32, String> {
+    // SAFETY: SDL calls with no arguments or SDL's own window pointers.
+    unsafe {
+        let focus = (s.keyboard_focus)();
+        if !focus.is_null() {
+            return Ok((s.window_id)(focus));
+        }
+        (1..64).find(|&id| !(s.window_from_id)(id).is_null()).ok_or_else(|| "no SDL window".into())
+    }
+}
+
+/// Time between the events of one key press or click: the UI sees them in different frames.
+const STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn push(s: &Sdl, mut e: Event) -> Result<(), String> {
+    // SAFETY: a complete SDL_Event; SDL copies it.
+    match unsafe { (s.push)(&mut e) } {
+        1 => Ok(()),
+        r => Err(format!("SDL_PushEvent returned {r}")),
+    }
+}
+
+/// Presses and releases a key. Names: escape.
+pub fn key_tap(name: &str) -> Result<(), String> {
+    let (scancode, sym) = match name {
+        "escape" => (41u32, 27u32),
+        other => return Err(format!("unknown key {other:?} (known: escape)")),
+    };
+    let s = sdl()?;
+    let w = window(&s)?;
+    for (kind, state) in [(SDL_KEYDOWN, 1u8), (SDL_KEYUP, 0u8)] {
+        let mut e = Event::new(kind, w);
+        e.0[12] = state;
+        e.put_u32(16, scancode);
+        e.put_u32(20, sym);
+        push(&s, e)?;
+        std::thread::sleep(STEP);
+    }
+    Ok(())
+}
+
+/// Moves the mouse to (x, y) in the window and clicks the left button there.
+pub fn click(x: i32, y: i32) -> Result<(), String> {
+    let s = sdl()?;
+    let w = window(&s)?;
+    let mut motion = Event::new(SDL_MOUSEMOTION, w);
+    motion.put_u32(20, x as u32);
+    motion.put_u32(24, y as u32);
+    push(&s, motion)?;
+    std::thread::sleep(STEP);
+    for (kind, state) in [(SDL_MOUSEBUTTONDOWN, 1u8), (SDL_MOUSEBUTTONUP, 0u8)] {
+        let mut e = Event::new(kind, w);
+        e.0[16] = SDL_BUTTON_LEFT;
+        e.0[17] = state;
+        e.0[18] = 1;
+        e.put_u32(20, x as u32);
+        e.put_u32(24, y as u32);
+        push(&s, e)?;
+        std::thread::sleep(STEP);
+    }
+    Ok(())
+}

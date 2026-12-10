@@ -10,6 +10,8 @@
 //! {"token": "...", "cmd": "apply", "step": {...}, "as_local": false}
 //! {"token": "...", "cmd": "join", "steam_id": "7656..."}                  (join that player's game)
 //! {"token": "...", "cmd": "invite"}                                       (Steam overlay invite dialog)
+//! {"token": "...", "cmd": "key", "key": "escape"}                         (tests: a key press)
+//! {"token": "...", "cmd": "click", "x": 640, "y": 360}                    (tests: a left click)
 //! ```
 //!
 //! `apply` without `as_local` treats the step as a peer's (applied, not sent on); with
@@ -234,6 +236,23 @@ fn dispatch(req: &Value) -> Value {
                 None => json!({"ok": false, "error": "join needs \"steam_id\""}),
             };
         }
+        Some("key") => {
+            let name = req.get("key").and_then(Value::as_str).unwrap_or_default();
+            return match crate::input::key_tap(name) {
+                Ok(()) => json!({"ok": true, "data": {"pressed": name}}),
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+        }
+        Some("click") => {
+            let at = |k: &str| req.get(k).and_then(Value::as_i64).map(|v| v as i32);
+            return match (at("x"), at("y")) {
+                (Some(x), Some(y)) => match crate::input::click(x, y) {
+                    Ok(()) => json!({"ok": true, "data": {"clicked": [x, y]}}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+                _ => json!({"ok": false, "error": "click needs \"x\" and \"y\""}),
+            };
+        }
         Some("invite") => {
             return match crate::steam::open_invite_dialog() {
                 Ok(()) => json!({"ok": true, "data": {"invite_dialog": "opened in the game (Steam overlay)"}}),
@@ -279,5 +298,6 @@ fn status() -> Value {
         "local_actions": history::local_actions(),
         "queued": QUEUE.lock().unwrap().len(),
         "net": net::status(),
+        "invite_button": crate::ui::status(),
     })
 }

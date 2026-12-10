@@ -51,6 +51,13 @@ pub fn start_watch() {
             loop {
                 let t0 = Instant::now();
                 let now = held_lock_files().iter().find_map(|p| from_lock_path(p));
+                let root = now.as_ref().map(|g| g.root.clone()).or_else(|| {
+                    let id = crate::steam::my_id();
+                    (id != 0).then(|| default_root(id)).flatten()
+                });
+                if let Some(root) = root {
+                    crate::ui::set_locale(&game_locale(&root));
+                }
                 if now != last {
                     log::line(&match &now {
                         Some(g) => format!("glade {} is open", g.id),

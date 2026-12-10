@@ -163,6 +163,10 @@ enum AgentAction {
     Join { steam_id: String },
     /// Open Steam's invite dialog in the game (Steam overlay)
     Invite,
+    /// Tests: press a key in the game (escape)
+    Key { key: String },
+    /// Tests: left-click the game window at x, y (window coordinates)
+    Click { x: i32, y: i32 },
 }
 
 #[derive(Subcommand)]
@@ -334,6 +338,7 @@ fn main() {
             )
         }
         Command::Agent { testbed, root, action } => {
+            let mut extra = serde_json::Value::Null;
             let (cmd, file, as_local, as_player, steam_id) = match action {
                 AgentAction::Status => ("status", None, false, false, None),
                 AgentAction::Undo { as_player } => ("undo", None, true, as_player, None),
@@ -341,6 +346,14 @@ fn main() {
                 AgentAction::Apply { file, as_local, as_player } => ("apply", Some(file), as_local, as_player, None),
                 AgentAction::Join { steam_id } => ("join", None, false, false, Some(steam_id)),
                 AgentAction::Invite => ("invite", None, false, false, None),
+                AgentAction::Key { key } => {
+                    extra = serde_json::json!({ "key": key });
+                    ("key", None, false, false, None)
+                }
+                AgentAction::Click { x, y } => {
+                    extra = serde_json::json!({ "x": x, "y": y });
+                    ("click", None, false, false, None)
+                }
             };
             (
                 "tgcoop.agent.v1",
@@ -352,6 +365,7 @@ fn main() {
                     as_local,
                     as_player,
                     steam_id.as_deref(),
+                    extra,
                 ),
             )
         }

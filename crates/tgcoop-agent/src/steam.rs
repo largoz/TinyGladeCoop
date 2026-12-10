@@ -78,6 +78,8 @@ struct Api {
     build_id: unsafe extern "C" fn(Iface) -> i32,
     utils: unsafe extern "C" fn() -> Iface,
     init_relay: unsafe extern "C" fn(Iface),
+    steam_utils: unsafe extern "C" fn() -> Iface,
+    overlay_enabled: unsafe extern "C" fn(Iface) -> bool,
     real_next_callback: usize,
 }
 
@@ -157,6 +159,8 @@ fn resolve() -> Option<Api> {
         build_id: f!("SteamAPI_ISteamApps_GetAppBuildId"),
         utils: f!("SteamAPI_SteamNetworkingUtils_SteamAPI_v004"),
         init_relay: f!("SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess"),
+        steam_utils: f!("SteamAPI_SteamUtils_v010"),
+        overlay_enabled: f!("SteamAPI_ISteamUtils_IsOverlayEnabled"),
         real_next_callback: lookup(tgcoop_core::analysis::STEAM_CALLBACK_IMPORT),
     })
 }
@@ -339,13 +343,37 @@ pub fn set_joinable(on: bool) {
     }
 }
 
-/// Opens the Steam overlay's invite dialog with this game's connect string.
+/// Opens the Steam overlay's invite dialog with this game's connect string; without the
+/// overlay, Steam's friends list (inviting from there works too).
 pub fn open_invite_dialog() -> Result<(), String> {
     let a = api().ok_or("Steam is not ready")?;
-    let connect = CString::new(format!("{CONNECT_PREFIX} {}", my_id())).expect("no NUL");
     // SAFETY: ready.
-    unsafe { (a.invite_dialog)((a.friends)(), connect.as_ptr()) };
-    Ok(())
+    if unsafe { (a.overlay_enabled)((a.steam_utils)()) } {
+        let connect = CString::new(format!("{CONNECT_PREFIX} {}", my_id())).expect("no NUL");
+        // SAFETY: ready.
+        unsafe { (a.invite_dialog)((a.friends)(), connect.as_ptr()) };
+        return Ok(());
+    }
+    log::line("the Steam overlay is off: opening Steam's friends list instead");
+    open_url("steam://open/friends")
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/c", "start", "", url]);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    // The game's LD_PRELOAD (this agent, the overlay) is not for the URL handler.
+    cmd.env_remove("LD_PRELOAD")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn().map(|_| ()).map_err(|e| format!("{url}: {e}"))
 }
 
 /// Sends one message (any size: split into fragments under Steam's limit).

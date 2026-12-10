@@ -35,6 +35,8 @@ pub enum HookRole {
     Frame,
     /// Steam callbacks and networking.
     Steam,
+    /// The game's own user interface (the menu's Invite button).
+    Ui,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +46,10 @@ pub struct HookSpec {
     pub symbol: String,
     #[serde(default)]
     pub called_from: Option<String>,
+    /// Keep only candidates that call every one of these functions (by name): tells
+    /// apart closures that share a name.
+    #[serde(default)]
+    pub calls: Vec<String>,
     /// Several symbols of this name are copies of the same function (same size, e.g.
     /// drop glue emitted in several code units): take the lowest address.
     #[serde(default)]

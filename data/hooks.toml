@@ -8,7 +8,8 @@
 #   id           stable name used in code and logs
 #   symbol       demangled path; several symbols may share it (monomorphizations)
 #   called_from  optional: keep only candidates called directly by this function
-#   role         capture | apply | frame | steam
+#   calls        optional: keep only candidates that call every one of these functions
+#   role         capture | apply | frame | steam | ui
 #   required     the mod refuses to start on a build where a required hook is missing
 #   note         what it is for and where the evidence came from
 schema = 1
@@ -91,3 +92,52 @@ callee = "serde_json::value::de::<impl serde_core::de::Deserializer for serde_js
 arg_str = { arg = 2, prefix = "History" }
 required = true
 note = "The game's History deserializer from a serde_json::Value (arguments: return slot, &Value, struct name \"History\" and its length, field list and its length). A remote step wrapped in a one-step History goes through it, so every field of the MultiEdit is built by the game's own code."
+
+# The Invite button in the main menu: the agent adds it to the column of menu buttons with
+# the game's own widgets (the same calls the game makes for its New and Load buttons).
+
+[[hook]]
+id = "ui.main_menu_buttons"
+symbol = "tiny_glade::gui::gui_escape_menu::do_gui_escape_menu::{{closure}}"
+calls = [
+    "<toolbar::mei::widgets::MenuButtonView as toolbar::mei::widgets::decorate::DecorateHoveredExt>::decorate_hovered",
+    "<toolbar::mei::core::NodeContext as toolbar::mei::widgets::MeiExt>::menu_button",
+]
+role = "ui"
+required = false
+note = "The closure that builds the main menu's Continue, New and Load buttons (gui_escape_menu.rs:343, {closure#8}); called as (env, resources, &mut NodeContext). The only one of the six do_gui_escape_menu closures that calls decorate_hovered."
+
+[[hook]]
+id = "ui.menu_button"
+symbol = "<toolbar::mei::core::NodeContext as toolbar::mei::widgets::MeiExt>::menu_button"
+role = "ui"
+required = false
+note = "fn menu_button(&mut NodeContext, text: &str) -> MenuButtonView (24 bytes, returned through a pointer)."
+
+[[hook]]
+id = "ui.menu_button_hover"
+symbol = "<toolbar::mei::widgets::MenuButtonView as toolbar::mei::widgets::decorate::DecorateHoveredExt>::decorate_hovered"
+role = "ui"
+required = false
+note = "fn decorate_hovered(self: MenuButtonView) -> MenuButtonView: the hover look of the menu's buttons."
+
+[[hook]]
+id = "ui.menu_button_on_click"
+symbol = "toolbar::mei::widgets::MenuButtonView::on_click"
+role = "ui"
+required = false
+note = "fn on_click(self, sound) -> MenuButtonView; the game's New and Load buttons pass sound 6."
+
+[[hook]]
+id = "ui.menu_button_node"
+symbol = "<toolbar::mei::widgets::MenuButtonView as core::ops::deref::Deref>::deref"
+role = "ui"
+required = false
+note = "&MenuButtonView -> &Node."
+
+[[hook]]
+id = "ui.node_used"
+symbol = "toolbar::mei::core::Node::used"
+role = "ui"
+required = false
+note = "fn used(&Node) -> bool: the button was activated (clicked, or chosen with the keyboard or a gamepad) this frame."

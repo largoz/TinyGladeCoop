@@ -635,6 +635,20 @@ impl<'data> Analysis<'data> {
                 };
             }
         }
+        for callee_name in &spec.calls {
+            let callees: HashSet<u64> = self.lookup(callee_name).iter().map(|s| s.addr).collect();
+            if callees.is_empty() {
+                return HookStatus::Missing {
+                    reason: format!("`{callee_name}` (which the hook must call) is not in this build"),
+                };
+            }
+            candidates.retain(|s| self.calls(s).iter().any(|c| c.target.is_some_and(|t| callees.contains(&t))));
+            if candidates.is_empty() {
+                return HookStatus::Missing {
+                    reason: format!("no candidate calls `{callee_name}`"),
+                };
+            }
+        }
         if spec.any_identical && candidates.len() > 1 && candidates.iter().all(|s| s.size == candidates[0].size) {
             candidates.sort_by_key(|s| s.addr);
             candidates.truncate(1);
@@ -801,6 +815,7 @@ mod tests {
             id: "t".into(),
             symbol: symbol.into(),
             called_from: called_from.map(str::to_owned),
+            calls: Vec::new(),
             any_identical: false,
             role: HookRole::Capture,
             required: true,

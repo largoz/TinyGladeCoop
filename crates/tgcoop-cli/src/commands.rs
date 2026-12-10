@@ -99,6 +99,7 @@ pub fn agent(
     as_local: bool,
     as_player: bool,
     steam_id: Option<&str>,
+    extra: serde_json::Value,
 ) -> Result<Report, CliError> {
     let dir = match name {
         Some(name) => {
@@ -118,7 +119,7 @@ pub fn agent(
         }
         None => None,
     };
-    let data = crate::agent::command(&dir, cmd, step, as_local, as_player, steam_id)?;
+    let data = crate::agent::command(&dir, cmd, step, as_local, as_player, steam_id, extra)?;
     let text = format!("{}\n", serde_json::to_string_pretty(&data).unwrap_or_default());
     Ok(Report::new("tgcoop.agent.v1", data, text))
 }

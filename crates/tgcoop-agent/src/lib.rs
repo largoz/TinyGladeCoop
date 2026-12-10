@@ -21,9 +21,11 @@ pub mod control;
 pub mod frame;
 pub mod glade;
 pub mod history;
+pub mod input;
 pub mod log;
 pub mod net;
 pub mod steam;
+pub mod ui;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -99,6 +101,31 @@ fn verify(id: &str, p: &Point, module: Option<std::ops::Range<usize>>) -> Result
     Ok(())
 }
 
+/// Hooks the main menu's button column to add the Invite button.
+///
+/// # Safety
+/// Before the game runs (as the other hooks).
+unsafe fn install_invite_button(points: &Result<Vec<Point>, String>) -> Result<(), String> {
+    let p = points.as_ref().map_err(Clone::clone)?;
+    let [column, menu_button, hover, on_click, node, used] = p.as_slice() else {
+        return Err("unexpected hook list".into());
+    };
+    // SAFETY: forwarded from the caller; the detour has the closure's signature.
+    let h = unsafe { InlineHook::install(column.addr, ui::detour_address(), Some(column.size)) }
+        .map_err(|e| format!("ui.main_menu_buttons: {e}"))?;
+    ui::set_fns(
+        ui::Fns {
+            menu_button: menu_button.addr,
+            hover: hover.addr,
+            on_click: on_click.addr,
+            node: node.addr,
+            used: used.addr,
+        },
+        h.trampoline(),
+    );
+    Ok(())
+}
+
 /// Resolves and installs every hook. Called once, before the game's `main`.
 pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let t0 = std::time::Instant::now();
@@ -144,6 +171,18 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let add_edit = point(&a, &hooks, "save.add_history_edit", bias)?;
     let process = point(&a, &hooks, "history.process", bias)?;
     let nuke = point(&a, &hooks, "history.nuke_future_states", bias)?;
+    // The menu's Invite button: optional, all or nothing.
+    let ui_points: Result<Vec<Point>, String> = [
+        "ui.main_menu_buttons",
+        "ui.menu_button",
+        "ui.menu_button_hover",
+        "ui.menu_button_on_click",
+        "ui.menu_button_node",
+        "ui.node_used",
+    ]
+    .iter()
+    .map(|id| point(&a, &hooks, id, bias).and_then(|p| verify(id, &p, module.clone()).map(|()| p)))
+    .collect();
     for (id, p) in [
         ("app.update", &update),
         ("history.multiedit_serialize", &serialize),
@@ -204,6 +243,11 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         history::set_trampoline(h.trampoline());
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
+    // SAFETY: as above (before the game runs).
+    match unsafe { install_invite_button(&ui_points) } {
+        Ok(()) => log::line("hook installed: ui.main_menu_buttons (the menu's Invite button)"),
+        Err(e) => log::line(&format!("no Invite button in the menu: {e}")),
+    }
     frame::set_steam_slot(steam_slot);
     glade::start_watch();
     control::start();

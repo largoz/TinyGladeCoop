@@ -32,7 +32,8 @@ Friends connect through Steam (an invite or "Join game"; traffic relayed by Valv
 port forwarding) or by direct IP (LAN, VPN, or an open port).
 
 Playing: start the game with `tgcoop play` (on Windows: double-click `tgcoop.exe`) and
-keep its window open; invite friends from Steam. Player instructions (Ukrainian and
+keep its window open; invite friends with the **Invite** button in the game's main menu
+(or from Steam). Player instructions (Ukrainian and
 English): [dist/ЯК-ГРАТИ.txt](dist/ЯК-ГРАТИ.txt).
 
 Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
@@ -47,7 +48,7 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Steam invites and P2P | Written: rich presence `connect`, the invite callback, `ISteamNetworkingMessages`. Steam start-up and the callback hook checked on Linux; a connection between two Steam accounts **not tested yet** (needs two accounts) |
 | Windows | Agent injected and hooks installed in the real game (laptop, 2026-12-10); the game itself could not start there (old graphics driver), so nothing past the hooks is tested on Windows yet |
 | Undo/redo of the player | Taken from the edit chain itself; tested with simulated input (`--as-player`), not yet with a real keyboard |
-| Invite button in the game's menu | Planned (see docs/DESIGN.md "Plan") |
+| Invite button in the game's menu | Works on Linux (test copy): "ЗАПРОСИТИ"/"INVITE" under Load, follows the game's language, opens Steam's invite dialog; not yet seen on Windows |
 
 ## Command line
 
