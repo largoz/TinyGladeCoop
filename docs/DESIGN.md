@@ -279,8 +279,9 @@ a preview`); the game clears previews before its own undo/redo. **Not fixed yet.
   (`decorator_edit.rs:183`): hold such entries until the preview is gone. Found so far:
   the preview flag is `DecoratorInfo+0x58`; the panic comes from
   `DecoratorStorage::restore_decorators`; the placement tool (`ui_place_decorator`) takes
-  one transient id (`TransientDecoratorIdGen::generate`) when the cursor first reaches a
-  wall (not every frame), so that call alone does not tell when the preview is gone.
+  transient ids (`TransientDecoratorIdGen::generate`) when a preview is (re)created: 1 call
+  over 2 s with a still cursor in one probe, ~100 in a run with more cursor movement. So
+  that call alone does not tell when the preview is gone.
 - **Pause (0.3.5):** while the game is paused, other players' entries wait
   (`pause.camera`: `paused_main_camera_update` runs only while paused; and the pause
   menu's own column). Checked with two test copies (`tools/pause-test.sh`).
