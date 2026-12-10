@@ -250,15 +250,36 @@ fn platform_env(cmd: &mut Command, isolated_home: Option<&Path>, agent: Option<&
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_CACHE_HOME", home.join(".cache"));
     }
+    // The Steam overlay (Shift+Tab: friends, invites) is normally added by Steam when it
+    // starts a game: its renderer library in LD_PRELOAD and its Vulkan layer switched on.
+    // The game is started here instead, so the same is done here.
+    let overlay = steam_overlay();
+    let mut preload: Vec<String> = Vec::new();
     if let Some(agent) = agent {
         // LD_PRELOAD splits its list on spaces and colons, so the agent is reached
         // through a link at a path without either.
-        let link = preload_link(agent)?;
-        cmd.env("LD_PRELOAD", link);
-    } else {
+        preload.push(preload_link(agent)?.to_string_lossy().into_owned());
+    }
+    if let Some(renderer) = &overlay {
+        preload.push(renderer.to_string_lossy().into_owned());
+        cmd.env("ENABLE_VK_LAYER_VALVE_steam_overlay_1", "1")
+            .env("SteamOverlayGameId", game::APP_ID.to_string());
+    }
+    if preload.is_empty() {
         cmd.env_remove("LD_PRELOAD");
+    } else {
+        cmd.env("LD_PRELOAD", preload.join(":"));
     }
     Ok(())
+}
+
+/// Steam's 64-bit overlay renderer, when Steam is installed at a path LD_PRELOAD can hold.
+#[cfg(target_os = "linux")]
+fn steam_overlay() -> Option<PathBuf> {
+    tgcoop_core::steam::steam_roots()
+        .into_iter()
+        .map(|root| root.join("ubuntu12_64").join("gameoverlayrenderer.so"))
+        .find(|p| p.is_file() && !p.to_string_lossy().contains([' ', ':', '\t']))
 }
 
 /// A link to the agent at `$XDG_RUNTIME_DIR/tgcoop/libtgcoop_agent.so`.

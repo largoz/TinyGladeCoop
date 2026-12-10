@@ -42,6 +42,9 @@ fn run() -> Result<(), String> {
         return Err(format!("not the game ({name})"));
     }
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--crash-reporter-server") {
+        return Err("the game's crash-reporter helper, not the game".into());
+    }
     log::line(&format!(
         "agent loaded: version {}, exe {}, args {args:?}",
         tgcoop_core::VERSION,

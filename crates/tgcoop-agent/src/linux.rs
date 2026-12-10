@@ -10,6 +10,9 @@ use crate::log;
 const GAME_EXE_NAME: &str = "tiny-glade";
 /// Set by `tgcoop launch` for testbeds: the HOME the game must run with.
 const TESTBED_HOME_ENV: &str = "TGCOOP_TESTBED_HOME";
+/// The game starts a copy of itself with this argument as its crash reporter (it inherits
+/// LD_PRELOAD): the agent stays out of it.
+const CRASH_REPORTER_ARG: &str = "--crash-reporter-server";
 /// Exit code when the testbed guard stops the game (EX_SOFTWARE).
 const EXIT_ISOLATION: i32 = 70;
 
@@ -27,6 +30,9 @@ extern "C" fn init() {
             return; // LD_PRELOAD is inherited by every child; only the game matters
         }
         let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == CRASH_REPORTER_ARG) {
+            return; // the game's crash-reporter helper (a copy of the game): nothing to do there
+        }
         log::line(&format!(
             "agent loaded: version {}, exe {}, args {args:?}",
             tgcoop_core::VERSION,
