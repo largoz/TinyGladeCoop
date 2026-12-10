@@ -371,6 +371,12 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
             carry_out_host(h, fx);
         }
         (Some(id), Msg::RolledBack { .. }) => h.session.rolled_back(id),
+        (Some(id), Msg::Bye) => {
+            if let Some(p) = h.players.remove(&id) {
+                log::line(&format!("player {id} ({}) left the session (opened another glade)", p.name));
+            }
+            h.session.leave(id);
+        }
         (Some(_), Msg::Ping) => link.send(&Msg::Pong),
         _ => {}
     }
@@ -378,6 +384,15 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
 
 fn client_message(c: &mut ClientState, msg: Msg) {
     match msg {
+        Msg::Moving { host_name } if matches!(c.phase, Phase::Live { .. } | Phase::Resuming { .. }) => {
+            log::line(&format!("{host_name} opened another glade: following (this glade is kept)"));
+            let dropped = control::drop_remote_jobs();
+            if dropped > 0 {
+                log::line(&format!("dropped {dropped} queued entries of the old session"));
+            }
+            c.session = session::Client::new();
+            c.phase = Phase::Hello;
+        }
         Msg::Reject { reason } => {
             log::line(&format!("the host refused: {reason}"));
             c.phase = Phase::Over;
@@ -515,12 +530,20 @@ fn carry_out_client(c: &mut ClientState, effects: Vec<Effect>) {
 /// closes and reopens files around a load).
 const AWAY_GRACE: Duration = Duration::from_millis(2500);
 static AWAY_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long a divergence waits for a glade change that would explain it.
+const DIVERGE_GRACE: Duration = Duration::from_secs(5);
+static DIVERGED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// A session lives in one glade. When the host leaves it (loads another glade, or its
-/// history stops matching) the session ends: every player is told, and nothing more is
-/// sent or applied. A player who leaves it leaves the session. (2026-12-10: the host
-/// loaded another glade, its steps from there reached the joiner, whose copy then could
-/// not be loaded any more.)
+/// A session lives in one glade.
+/// - The host opens another glade: the session moves with it. Every player is told
+///   (`Moving`), keeps the glade they were in (their game saves it when it restarts), and
+///   gets a copy of the new one, as when joining.
+/// - A player opens another glade: they leave the session (`Bye`); a new invite brings them
+///   back.
+/// - The host's history stops matching the session: the session ends, the players are told.
+/// Queued entries of the old session are dropped: they must never reach another glade
+/// (2026-12-10: the host loaded another glade, its steps from there reached the joiner and
+/// broke the joiner's copy).
 fn watch_session_glade() {
     let open = glade::open_glade().map(|g| g.id);
     let mut st = NET.lock().unwrap();
@@ -537,38 +560,77 @@ fn watch_session_glade() {
         return;
     };
     let away = open.as_deref() != Some(session_glade.as_str());
-    let why = if diverged() {
-        Some("this game's history stopped matching the session")
-    } else if away {
+    let div = diverged();
+    if !away && !div {
+        *AWAY_SINCE.lock().unwrap() = None;
+        *DIVERGED_AT.lock().unwrap() = None;
+        return;
+    }
+    // Loading another glade empties the history before the game's log says so: a
+    // divergence is a glade change if the open glade changes soon after.
+    let moved = if away {
+        // The new glade has to be open a while (the host copies it at a settled point).
         let mut since = AWAY_SINCE.lock().unwrap();
         let t = *since.get_or_insert_with(Instant::now);
-        // Another glade open: at once; no glade at all: after a grace period.
-        (open.is_some() || t.elapsed() >= AWAY_GRACE).then_some(if open.is_some() {
-            "another glade was opened"
-        } else {
-            "the shared glade was closed"
-        })
+        if t.elapsed() < AWAY_GRACE || open.is_none() {
+            return;
+        }
+        true
     } else {
-        *AWAY_SINCE.lock().unwrap() = None;
-        None
+        let mut at = DIVERGED_AT.lock().unwrap();
+        if at.get_or_insert_with(Instant::now).elapsed() < DIVERGE_GRACE {
+            return;
+        }
+        false
     };
-    let Some(why) = why else { return };
     *AWAY_SINCE.lock().unwrap() = None;
+    *DIVERGED_AT.lock().unwrap() = None;
+    let dropped = control::drop_remote_jobs();
+    if dropped > 0 {
+        log::line(&format!("dropped {dropped} queued entries of the old session"));
+    }
     match &mut *st {
-        State::Host(h) => {
-            let reason = format!("the host left the shared glade ({why}): the session ended; join again to play together");
+        State::Host(h) if !moved => {
+            let reason = "the host's game stopped matching the session: the session ended; join again to play together";
             for p in h.players.values() {
-                p.link.send(&Msg::Reject { reason: reason.clone() });
+                p.link.send(&Msg::Reject { reason: reason.into() });
             }
-            for (_, link, _) in &h.waiting {
-                link.send(&Msg::Reject { reason: reason.clone() });
-            }
-            log::line(&format!("session ended: {why}; the players were told"));
+            log::line("session ended: this game's history stopped matching it; the players were told");
             *st = State::Idle;
         }
+        State::Host(h) => {
+            let players: Vec<(Key, Link, String)> = h.players.drain().map(|(_, p)| (p.key, p.link, p.name)).collect();
+            if players.is_empty() && h.waiting.is_empty() {
+                *st = State::Idle;
+            } else {
+                for (_, link, _) in &players {
+                    link.send(&Msg::Moving { host_name: my_name() });
+                }
+                let mut waiting = std::mem::take(&mut h.waiting);
+                waiting.extend(players);
+                log::line(&format!(
+                    "glade {} is open now: the session moves there; {} player(s) follow",
+                    open.as_deref().unwrap_or("?"),
+                    waiting.len()
+                ));
+                *h = HostState {
+                    session: session::Host::new(random_id()),
+                    glade: None,
+                    players: HashMap::new(),
+                    next_player: 1,
+                    waiting,
+                };
+            }
+        }
         State::Client(c) => {
-            log::line(&format!("left {}'s session: {why}", c.host_name));
+            if !moved {
+                log::line(&format!("left {}'s session: this game's history stopped matching it", c.host_name));
+            } else {
+                log::line(&format!("left {}'s session: another glade was opened (a new invite brings you back)", c.host_name));
+            }
+            c.host.send(&Msg::Bye);
             c.phase = Phase::Over;
+            steam::set_joinable(true);
         }
         State::Idle => {}
     }

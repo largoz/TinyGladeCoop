@@ -131,10 +131,14 @@ types also follows from compiling the same versions with the same rustc.
   after the player loads another glade the game still holds the first one's lock (0.3.4;
   seen 2026-12-10, when a host's steps from another glade reached the joiner and broke
   their copy). Without the log, the lock that appeared last.
-- **One glade per session (0.3.4):** when the host leaves the session's glade (loads
-  another, or its history stops matching) the session ends: every player gets a Reject
-  with the reason and stops; a player who leaves it leaves the session. Not tested with
-  two games yet.
+- **The session follows the host (0.3.4, protocol 3):** when the host loads another glade,
+  every player is told (`Moving`), keeps the glade they were in (saved when their game
+  restarts), receives a copy of the new one and restarts into it, as when joining. A
+  player who loads another glade leaves the session (`Bye`); a new invite brings them
+  back. Loading a glade empties the history before the game logs the change, so a
+  divergence first waits a few seconds for a glade change that explains it; only then
+  does it end the session. Queued entries of the old glade are dropped. Checked with two
+  test copies (`tools/follow-test.sh`: 12 of 12).
 - **Steam:** rich presence `connect = "+tgcoop_join <steam id>"` makes a player joinable
   (friends list "Join game", "Invite to game", or `tgcoop agent invite` for the overlay
   dialog). The game pumps Steam callbacks by manual dispatch through one import slot of
@@ -222,6 +226,20 @@ a preview`); the game clears previews before its own undo/redo. **Not fixed yet.
   off or cannot take input (see "Steam overlay on Linux"). Checked on a Linux test copy:
   a click on it counts and a click elsewhere does not. Not yet seen on Windows.
 - Per-player undo (deferred by the owner: one shared history for now).
+- **Mod settings in the game's Settings** (owner, 2026-12-10): a tab of the mod's own
+  options, drawn with the game's widgets like the Invite button. First options, for the
+  host: "share my glades" (on: when the host loads another glade the players follow it,
+  as 0.3.4 does; off: the host stops hosting when it leaves the shared glade, and the
+  session ends or passes to another player). For a player: "follow the host" (on: go
+  with the host to its new glade, as 0.3.4 does; off: stay in the shared glade, which is
+  theirs to keep, and leave the session until a new invite; or "ask each time": an
+  in-game question when the host moves). More options later.
+- **Passing the host role** to another player when the host leaves (closes the game, or
+  does not share the glade it moves to).
+- Weather, time of day and fog are not shared yet (resources `TimeOfDay`, `Weather`;
+  not in the history).
+- A remote decorator on a wall where the local player previews one panics
+  (`decorator_edit.rs:183`): hold such entries until the preview is gone.
 
 ## Unknowns
 

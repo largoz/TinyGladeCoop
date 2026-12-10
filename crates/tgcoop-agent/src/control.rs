@@ -82,6 +82,15 @@ pub(crate) fn queue_is_empty() -> bool {
     QUEUE.lock().unwrap().is_empty()
 }
 
+/// Drops every queued entry of another player: the session they belonged to ended or moved
+/// to another glade, so they must never reach the glade open now.
+pub(crate) fn drop_remote_jobs() -> usize {
+    let mut q = QUEUE.lock().unwrap();
+    let before = q.len();
+    q.retain(|j| !j.remote);
+    before - q.len()
+}
+
 /// A peer's step, from the network.
 pub(crate) fn enqueue_remote_step(json: Vec<u8>) {
     QUEUE.lock().unwrap().push_back(Job::remote(Action::Apply(json)));

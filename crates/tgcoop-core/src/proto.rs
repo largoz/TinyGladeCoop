@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 /// Bumped on any incompatible change to [`Msg`].
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// Largest piece of a glade file in one [`Msg::GladePart`] (before base64): keeps every
 /// message well under Steam's 512 KiB limit for one reliable message.
@@ -124,6 +124,13 @@ pub enum Msg {
         chain_index: i64,
         host_name: String,
     },
+    /// Host → every player: the host opened another glade. Each player's game keeps the
+    /// glade they were in (it is saved), receives a copy of the new one (GladePart,
+    /// GladeDone, as when joining) and restarts into it.
+    Moving { host_name: String },
+    /// Client → host: this player left the session (opened another glade); a new invite
+    /// brings them back.
+    Bye,
     Ping,
     Pong,
 }
@@ -187,6 +194,8 @@ mod tests {
             Msg::Rejected { local_seq: 3 },
             Msg::RolledBack { through: 3 },
             Msg::Ordered { seq: 8, origin: 1, origin_seq: 3, entry: Entry::Action { action: HistoryAction::Undo } },
+            Msg::Moving { host_name: "h".into() },
+            Msg::Bye,
             Msg::Ping,
         ];
         for m in msgs {
