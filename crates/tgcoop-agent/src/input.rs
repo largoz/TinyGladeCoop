@@ -1,7 +1,8 @@
-//! Test input: keyboard and mouse events put into the game's SDL event queue
-//! (`SDL_PushEvent` of the SDL2 library the game loaded), for tests that must press keys
-//! or click the game's own UI without a real keyboard or mouse. Only the control
-//! channel uses it.
+//! The game's SDL2 library: which window system it draws through, and test input.
+//!
+//! Test input is keyboard and mouse events put into the game's SDL event queue
+//! (`SDL_PushEvent`), for tests that must press keys or click the game's own UI without a
+//! real keyboard or mouse. Only the control channel uses it.
 //!
 //! Event layouts from SDL2's headers (SDL_events.h, SDL_keyboard.h): every event is a
 //! 56-byte union; keyboard {type, timestamp, windowID, state, repeat, pad, pad,
@@ -91,6 +92,21 @@ fn sdl() -> Result<Sdl, String> {
             window_id: std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void) -> u32>(get("SDL_GetWindowID")?),
             window_from_id: std::mem::transmute::<usize, unsafe extern "C" fn(u32) -> *mut c_void>(get("SDL_GetWindowFromID")?),
         })
+    }
+}
+
+/// The window system the game's SDL draws through ("x11", "wayland", "windows"), once its
+/// video system is up; None before that or when the game's SDL is not found.
+pub fn video_driver() -> Option<String> {
+    let f = lookup("SDL_GetCurrentVideoDriver");
+    if f == 0 {
+        return None;
+    }
+    // SAFETY: SDL2's `const char *SDL_GetCurrentVideoDriver(void)`: NULL, or a static name.
+    unsafe {
+        let f = std::mem::transmute::<usize, unsafe extern "C" fn() -> *const std::ffi::c_char>(f);
+        let name = f();
+        (!name.is_null()).then(|| std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned())
     }
 }
 

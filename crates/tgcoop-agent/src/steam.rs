@@ -345,17 +345,56 @@ pub fn set_joinable(on: bool) {
 
 /// Opens the Steam overlay's invite dialog with this game's connect string; without the
 /// overlay, Steam's friends list (inviting from there works too).
-pub fn open_invite_dialog() -> Result<(), String> {
+/// Where a player invites friends from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InviteWay {
+    /// Steam's invite dialog over the game.
+    Overlay,
+    /// The friends list of the Steam client (right-click a friend, Invite to game), and why
+    /// the overlay is not used.
+    FriendsList(String),
+}
+
+pub fn invite_way() -> Result<InviteWay, String> {
     let a = api().ok_or("Steam is not ready")?;
-    // SAFETY: ready.
-    if unsafe { (a.overlay_enabled)((a.steam_utils)()) } {
-        let connect = CString::new(format!("{CONNECT_PREFIX} {}", my_id())).expect("no NUL");
-        // SAFETY: ready.
-        unsafe { (a.invite_dialog)((a.friends)(), connect.as_ptr()) };
-        return Ok(());
+    if let Some(why) = overlay_gets_no_input() {
+        return Ok(InviteWay::FriendsList(why));
     }
-    log::line("the Steam overlay is off: opening Steam's friends list instead");
-    open_url("steam://open/friends")
+    // SAFETY: ready.
+    if !unsafe { (a.overlay_enabled)((a.steam_utils)()) } {
+        return Ok(InviteWay::FriendsList("the Steam overlay is off".into()));
+    }
+    Ok(InviteWay::Overlay)
+}
+
+pub fn open_invite_dialog() -> Result<(), String> {
+    match invite_way()? {
+        InviteWay::Overlay => {
+            let a = api().ok_or("Steam is not ready")?;
+            let connect = CString::new(format!("{CONNECT_PREFIX} {}", my_id())).expect("no NUL");
+            // SAFETY: ready.
+            unsafe { (a.invite_dialog)((a.friends)(), connect.as_ptr()) };
+            Ok(())
+        }
+        InviteWay::FriendsList(why) => {
+            log::line(&format!("{why}: opening Steam's friends list instead"));
+            open_url("steam://open/friends")
+        }
+    }
+}
+
+/// Why the Steam overlay could not be used in this game, if it could not. On Linux the
+/// overlay reads the mouse and keyboard through Xlib only: over Wayland it shows but cannot
+/// be clicked or closed, and the player is stuck in it (seen 2026-12-10).
+fn overlay_gets_no_input() -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    match crate::input::video_driver().as_deref() {
+        Some("x11") => None,
+        Some(other) => Some(format!("the game draws through {other}, where the Steam overlay gets no mouse or keyboard")),
+        None => Some("the game's window system is unknown".into()),
+    }
 }
 
 fn open_url(url: &str) -> Result<(), String> {

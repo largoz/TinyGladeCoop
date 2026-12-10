@@ -50,9 +50,9 @@ pub(crate) fn set_locale(locale: &str) {
     }
 }
 
-/// The button's text in the game's language: Ukrainian, else English.
+/// The button's text in the game's language (the table is `tgcoop_core::i18n::INVITE`).
 fn label() -> &'static str {
-    if LOCALE.lock().unwrap().starts_with("uk") { "ЗАПРОСИТИ" } else { "INVITE" }
+    tgcoop_core::i18n::invite_label(&LOCALE.lock().unwrap())
 }
 
 pub fn status() -> serde_json::Value {
@@ -110,6 +110,7 @@ const DRY_RUN_ENV: &str = "TGCOOP_INVITE_DRY_RUN";
 fn on_pressed() {
     log::line("Invite pressed in the main menu");
     if std::env::var_os(DRY_RUN_ENV).is_some() {
+        log::line(&format!("dry run: the invite would go through {:?}", steam::invite_way()));
         return;
     }
     match steam::open_invite_dialog() {

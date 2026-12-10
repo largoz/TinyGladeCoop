@@ -7,6 +7,7 @@ use serde::Serialize;
 use tgcoop_core::analysis::{self, Analysis, HookResolution, HookStatus};
 use tgcoop_core::catalog::{self, BuildStatus};
 use tgcoop_core::game::{self, GameInstall, Identity, Platform};
+use tgcoop_core::i18n;
 use tgcoop_core::steam::AppManifest;
 
 use crate::launch::{self, LaunchOptions};
@@ -227,7 +228,31 @@ struct InstallReport {
     identity: Identity,
     hooks: Option<Vec<HookResolution>>,
     hooks_error: Option<String>,
+    languages: Languages,
     verdict: Verdict,
+}
+
+/// The game's languages, and which of them the mod's text (the Invite button) lacks.
+#[derive(Serialize)]
+struct Languages {
+    game: Vec<String>,
+    untranslated: Vec<String>,
+    error: Option<String>,
+}
+
+fn languages(dir: &Path) -> Languages {
+    match i18n::game_languages(dir) {
+        Ok(game) => Languages {
+            untranslated: i18n::untranslated(&game).into_iter().map(String::from).collect(),
+            game,
+            error: None,
+        },
+        Err(e) => Languages {
+            game: Vec::new(),
+            untranslated: Vec::new(),
+            error: Some(format!("cannot list assets/lang: {e}")),
+        },
+    }
 }
 
 /// `tgcoop doctor`
@@ -263,11 +288,13 @@ pub fn doctor(game_dir: Option<&Path>) -> Result<Report, CliError> {
             _ => (None, Some("analysis of this platform's executable is not implemented yet".into())),
         };
         let verdict = verdict(&identity, hooks.as_deref());
+        let languages = languages(&install.dir);
         reports.push(InstallReport {
             install,
             identity,
             hooks,
             hooks_error,
+            languages,
             verdict,
         });
     }
@@ -374,6 +401,23 @@ fn render_install(text: &mut String, r: &InstallReport) {
             let _ = writeln!(text, "  hooks     not checked: {e}");
         }
         (None, None) => {}
+    }
+    let l = &r.languages;
+    match &l.error {
+        Some(e) => {
+            let _ = writeln!(text, "  languages {e}");
+        }
+        None if l.untranslated.is_empty() => {
+            let _ = writeln!(text, "  languages {} in the game, the Invite button has text for all", l.game.len());
+        }
+        None => {
+            let _ = writeln!(
+                text,
+                "  languages {} in the game; the Invite button has no text for {} (shows English or a near language)",
+                l.game.len(),
+                l.untranslated.join(", ")
+            );
+        }
     }
     let _ = writeln!(text, "  verdict   {}\n", r.verdict.explain());
 }

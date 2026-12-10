@@ -133,6 +133,13 @@ types also follows from compiling the same versions with the same rustc.
   slot for a wrapper that sees `GameRichPresenceJoinRequested_t` (337) and
   `SteamNetworkingMessagesSessionRequest_t` (1251, accepted for friends). Traffic is
   `ISteamNetworkingMessages` on channel 7, reliable, fragmented above 400 KiB.
+- **Steam overlay on Linux:** `tgcoop` starts the game outside Steam, so it adds the
+  overlay itself (`gameoverlayrenderer.so` in `LD_PRELOAD`, the overlay's Vulkan layer on).
+  The overlay reads the mouse and keyboard through Xlib only, so the game is started with
+  `SDL_VIDEODRIVER=x11` (unless the player set a driver): over Wayland, which the system's
+  SDL2 (sdl2-compat over SDL3) picks on a Wayland desktop, the overlay shows but cannot be
+  clicked or closed. As a second guard the agent opens the invite dialog only when the
+  game's SDL reports `x11` (`SDL_GetCurrentVideoDriver`), else Steam's friends list.
 - **Direct TCP:** LAN, VPN and the automated tests on one machine.
 - **Build check:** peers must report the same Steam build id of the game.
 
@@ -141,9 +148,11 @@ types also follows from compiling the same versions with the same rustc.
 - ~~An **Invite** button in the game's main menu~~: done (0.3). The agent hooks the closure
   that builds the menu's Continue/New/Load column (`ui.main_menu_buttons`) and adds a
   button with the game's own widget calls (`menu_button`, `decorate_hovered`, `on_click`,
-  `Node::used`); its label follows the game's language (`last_used_locale`: Ukrainian
-  "ЗАПРОСИТИ", else "INVITE"). Pressing it opens Steam's invite dialog, or Steam's friends
-  list when the overlay is off. Checked on a Linux test copy: drawn in both languages,
+  `Node::used`). Its label follows the game's language (`last_used_locale`): all 15 of
+  the game's languages (0.3.1), with Steam's own word for the action
+  (`tgcoop_core::i18n::INVITE`; `doctor` names any game language missing from it).
+  Pressing it opens Steam's invite dialog, or Steam's friends list when the overlay is
+  off or cannot take input (see "Steam overlay on Linux"). Checked on a Linux test copy:
   a click on it counts and a click elsewhere does not. Not yet seen on Windows.
 - Per-player undo (deferred by the owner: one shared history for now).
 

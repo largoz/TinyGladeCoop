@@ -298,6 +298,7 @@ fn status() -> Value {
         "local_actions": history::local_actions(),
         "queued": QUEUE.lock().unwrap().len(),
         "net": net::status(),
+        "video_driver": crate::input::video_driver(),
         "invite_button": crate::ui::status(),
     })
 }
