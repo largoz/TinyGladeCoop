@@ -268,7 +268,17 @@ fn on_callback(id: i32, param: *const u8, size: i32) {
                 unsafe { (api.accept)((api.messages)(), &id) };
             }
         }
-        CB_SESSION_FAILED => log::line("Steam: a peer-to-peer session failed (the other side left or cannot be reached)"),
+        CB_SESSION_FAILED if size as usize >= IDENTITY_SIZE => {
+            // SteamNetworkingMessagesSessionFailed_t { SteamNetConnectionInfo_t m_info }, which
+            // starts with the remote's SteamNetworkingIdentity.
+            let Some(api) = api() else { return };
+            // SAFETY: the callback starts with a SteamNetworkingIdentity.
+            let peer = unsafe { (api.identity_get)(param) };
+            log::line(&format!("Steam: the peer-to-peer session with {peer} failed (they left or cannot be reached)"));
+            if peer != 0 {
+                crate::net::peer_lost(peer);
+            }
+        }
         _ => {}
     }
 }

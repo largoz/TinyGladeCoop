@@ -236,8 +236,16 @@ fn connect_steam(host: u64, resume: Option<ResumeInfo>) {
             State::Host(h) if !h.players.is_empty() || !h.waiting.is_empty() => {
                 return log::line("not joining: other players are in this game's session");
             }
-            State::Client(c) if !matches!(c.phase, Phase::Over) => {
+            State::Client(c) if matches!(c.phase, Phase::Live { .. }) => {
                 return log::line("not joining: already in a session");
+            }
+            State::Client(c) if matches!(c.phase, Phase::Installing { .. }) => {
+                return log::line("not joining now: the host's glade is being installed");
+            }
+            // Joining that did not finish (the host left meanwhile, or this is the same
+            // host's new invite): start over.
+            State::Client(c) if !matches!(c.phase, Phase::Over) => {
+                log::line(&format!("starting over: the join of {}'s game did not finish", c.host_name));
             }
             _ => {}
         }
@@ -268,8 +276,19 @@ fn begin_client(key: Key, link: Link, host_name: String, resume: Option<ResumeIn
 
 /// The main menu shows the Invite button: Steam is up and this game is not a guest in
 /// someone else's session.
+/// The Invite button shows unless this game plays in another player's session.
 pub fn show_invite_button() -> bool {
-    steam::ready() && !matches!(&*NET.lock().unwrap(), State::Client(c) if !matches!(c.phase, Phase::Over))
+    steam::ready() && !matches!(&*NET.lock().unwrap(), State::Client(c) if matches!(c.phase, Phase::Live { .. }))
+}
+
+/// Steam says the connection with `peer` is gone (2026-12-10: the host closed its game
+/// while this one restarted to follow it, and this game stayed "joining" for good: no
+/// Invite button, and the host's next invite refused as "already in a session").
+pub(crate) fn peer_lost(peer: u64) {
+    on_disconnect(Key::Steam(peer));
+    if matches!(&*NET.lock().unwrap(), State::Client(c) if matches!(c.phase, Phase::Over)) {
+        steam::set_joinable(true);
+    }
 }
 
 /// Steam accepts a session request from this peer: the host this game is joining.
