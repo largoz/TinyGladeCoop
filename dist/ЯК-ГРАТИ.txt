@@ -29,8 +29,10 @@ TinyGladeCoop — спільна гра в Tiny Glade (тестова версі
 
 ЯК ЗАПРОСИТИ ДРУГА (якщо хост — ти)
 - Запусти гру через tgcoop.exe і відкрий галявину, у якій хочете будувати.
-- У Steam: Shift+Tab у грі -> друзі -> правою кнопкою на друга -> «Запросити в гру».
-  Або в списку друзів Steam поза грою: правою кнопкою на друга -> «Запросити в гру».
+- Натисни Esc: у меню гри під «Завантажити» є кнопка «Запросити» (напис мовою гри).
+  Вона відкриє вікно Steam, де вибираєш друга. Закрити вікно Steam: Shift+Tab.
+- Або так: Shift+Tab у грі -> друзі -> правою кнопкою на друга -> «Запросити в гру».
+  Чи в списку друзів Steam поза грою: правою кнопкою на друга -> «Запросити в гру».
 
 ПІД ЧАС СПІЛЬНОЇ ГРИ НЕ РОБИ ЦЬОГО
 - Не відкривай інші галявини, поки ви граєте разом.
@@ -47,4 +49,5 @@ TinyGladeCoop — спільна гра в Tiny Glade (тестова версі
 TinyGladeCoop — play Tiny Glade together (test version). Unofficial fan mod.
 1. Start Steam. 2. Double-click tgcoop.exe (keep its black window open; do not start
 the game from Steam). 3. Accept your friend's Steam invite. The game restarts into their
-glade by itself. Undo/redo are shared. Logs: %LOCALAPPDATA%\tgcoop\play
+glade by itself. Undo/redo are shared. To invite a friend: press Esc, then the Invite
+button under Load in the game's menu. Logs: %LOCALAPPDATA%\tgcoop\play
