@@ -69,6 +69,7 @@ extern "C" fn detour(env: *mut u8, resources: *mut u8, ctx: *mut u8) {
     let original: extern "C" fn(*mut u8, *mut u8, *mut u8) =
         unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::SeqCst)) };
     original(env, resources, ctx);
+    crate::pause::note_paused_frame();
     if !crate::net::show_invite_button() {
         return;
     }

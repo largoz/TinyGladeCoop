@@ -129,7 +129,8 @@ pub(crate) fn drain_on_main(history: *mut u8, pending: *mut u8, view: HistoryVie
         return None; // mid-stroke, or the game's own commands first
     }
     // Asked before taking the queue: the network takes its lock first, then the queue's.
-    let live = net::tracking();
+    // Other players' entries wait while the game is paused (their sounds would glitch).
+    let live = net::tracking() && !crate::pause::paused();
     let job = {
         let mut queue = QUEUE.lock().unwrap();
         let ready = match queue.front() {

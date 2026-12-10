@@ -25,6 +25,7 @@ pub mod history;
 pub mod input;
 pub mod log;
 pub mod net;
+pub mod pause;
 pub mod steam;
 pub mod ui;
 pub mod walls;
@@ -177,6 +178,8 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let new_wall_with_id = point(&a, &hooks, "walls.new_wall_with_id", bias)?;
     let deco_subtype = point(&a, &hooks, "decorators.subtype", bias)?;
     let deco_try_get = point(&a, &hooks, "decorators.try_get_subtype", bias)?;
+    // Optional: without it, the pause menu's own hook still tells a pause.
+    let paused_camera = point(&a, &hooks, "pause.camera", bias).and_then(|p| verify("pause.camera", &p, module.clone()).map(|()| p));
     // The wall id counter's offset, from new_wall's own code.
     let counter_offset = {
         let h = hooks.iter().find(|h| h.id == "walls.new_wall").ok_or("walls.new_wall is not in the catalog")?;
@@ -274,6 +277,14 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         let sub = InlineHook::install(deco_subtype.addr, decorators::detour_address(), Some(deco_subtype.size))
             .map_err(|e| format!("decorators.subtype: {e}"))?;
         decorators::set_hook(sub.trampoline(), deco_try_get.addr);
+
+        match &paused_camera {
+            Ok(p) => match InlineHook::install(p.addr, pause::entry_address(), Some(p.size)) {
+                Ok(h) => pause::set_trampoline(h.trampoline()),
+                Err(e) => log::line(&format!("pause.camera not hooked: {e}")),
+            },
+            Err(e) => log::line(&format!("pause.camera not hooked: {e}")),
+        }
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
     log::line(&format!(

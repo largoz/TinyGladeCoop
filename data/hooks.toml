@@ -72,6 +72,13 @@ required = true
 note = "The same lookup without the panic: Option<&DecoratorSubtype>. Called by the agent's subtype detour."
 
 [[hook]]
+id = "pause.camera"
+symbol = "country_core::systems::main_camera::paused_main_camera_update"
+role = "frame"
+required = false
+note = "A Bevy system the game runs only while it is paused (its code has no check of its own). While the agent sees it run, other players' entries wait: applied in a paused game, their building sounds glitch (owner, 2026-12-10)."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"
