@@ -103,6 +103,9 @@ enum Command {
         /// Start the game and return at once (no restart into a host's glade after an invite)
         #[arg(long)]
         detach: bool,
+        /// Wait for Enter before exiting (for a launcher that opens a terminal window)
+        #[arg(long)]
+        hold: bool,
         /// Arguments passed to the game
         #[arg(last = true)]
         args: Vec<String>,
@@ -230,6 +233,7 @@ fn main() {
     // the window open at the end so its last lines can be read.
     let double_clicked = cfg!(windows) && std::env::args_os().len() == 1;
     let cli = if double_clicked { Cli::parse_from(["tgcoop", "play"]) } else { Cli::parse() };
+    let mut hold_at_end = double_clicked;
     let (schema, outcome) = match cli.command {
         Command::Doctor { game_dir } => ("tgcoop.doctor.v1", commands::doctor(game_dir.as_deref())),
         Command::Analyze(AnalyzeCommand::Hooks { exe }) => {
@@ -299,7 +303,8 @@ fn main() {
             "tgcoop.stop.v1",
             if play { commands::stop_play() } else { commands::stop(root.as_deref(), &testbed.unwrap_or_default()) },
         ),
-        Command::Play { game_dir, agent, host, join, name, join_steam, detach, args } => {
+        Command::Play { game_dir, agent, host, join, name, join_steam, detach, hold, args } => {
+            hold_at_end = hold;
             let mut env = Vec::new();
             if let Some(port) = host {
                 env.push(("TGCOOP_NET".into(), format!("host:{port}")));
@@ -352,7 +357,7 @@ fn main() {
         }
     };
     let code = output::emit(cli.json, schema, outcome);
-    if double_clicked {
+    if hold_at_end {
         eprintln!("\nPress Enter to close this window / Натисни Enter, щоб закрити це вікно");
         let _ = std::io::stdin().read_line(&mut String::new());
     }
