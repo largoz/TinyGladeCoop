@@ -125,7 +125,16 @@ types also follows from compiling the same versions with the same rustc.
   that glade (the game's own start-up script), and the agent resumes: the host welcomes it
   at the copy's point and sends every entry ordered since.
 - **Gate:** while a session runs, entries are sent and applied only when the session's
-  glade is the open one (the game holds `tmp/session-locks/<uuid>.lock` open for it).
+  glade is the open one. Which glade is open comes from the game's own log
+  (`AsyncSaveCmd::OpenFile(SessionId(..))` / `CloseFile`, read from `game.log`, which
+  tgcoop writes): the session locks (`tmp/session-locks/<uuid>.lock`) cannot say, since
+  after the player loads another glade the game still holds the first one's lock (0.3.4;
+  seen 2026-12-10, when a host's steps from another glade reached the joiner and broke
+  their copy). Without the log, the lock that appeared last.
+- **One glade per session (0.3.4):** when the host leaves the session's glade (loads
+  another, or its history stops matching) the session ends: every player gets a Reject
+  with the reason and stops; a player who leaves it leaves the session. Not tested with
+  two games yet.
 - **Steam:** rich presence `connect = "+tgcoop_join <steam id>"` makes a player joinable
   (friends list "Join game", "Invite to game", or `tgcoop agent invite` for the overlay
   dialog). The game pumps Steam callbacks by manual dispatch through one import slot of

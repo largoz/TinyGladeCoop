@@ -179,6 +179,7 @@ fn spawn(
         .args(&opts.args)
         .env("TGCOOP_LOG", &log)
         .env("TGCOOP_CAPTURE", &capture)
+        .env("TGCOOP_GAME_LOG", run_dir.join("game.log"))
         .env("TGCOOP_CONTROL", run_dir.join("control.json"))
         .env("SteamAppId", game::APP_ID.to_string())
         .env("SteamGameId", game::APP_ID.to_string())
@@ -260,6 +261,16 @@ fn platform_env(cmd: &mut Command, isolated_home: Option<&Path>, agent: Option<&
     // tgcoop itself (launch options): then its LD_PRELOAD is kept and only the agent added.
     let from_steam = cmd.get_envs().any(|(k, v)| k == FROM_STEAM_ENV && v.is_some());
     let overlay = if from_steam { None } else { steam_overlay() };
+    // Started by Steam the overlay is Steam's own, and it too reads input through Xlib.
+    // Inside Steam's container the game can still get the system's SDL2 (sdl2-compat over
+    // SDL3, which picks Wayland: seen 2026-12-10), so X11 is asked for there as well.
+    if from_steam {
+        let chosen = std::env::var_os(VIDEO_DRIVER_ENV).is_some()
+            || cmd.get_envs().any(|(k, v)| k == VIDEO_DRIVER_ENV && v.is_some());
+        if !chosen && std::env::var_os("DISPLAY").is_some() {
+            cmd.env(VIDEO_DRIVER_ENV, "x11");
+        }
+    }
     let mut preload: Vec<String> = Vec::new();
     if let Some(agent) = agent {
         // LD_PRELOAD splits its list on spaces and colons, so the agent is reached

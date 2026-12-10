@@ -42,15 +42,105 @@ pub fn open_glade() -> Option<OpenGlade> {
     OPEN.lock().unwrap().clone()
 }
 
+/// The game's own word on which glade it has open: its save thread logs
+/// `AsyncSaveCmd::OpenFile(SessionId(<uuid>))` when it opens one and
+/// `AsyncSaveCmd::CloseFile` when it closes it. Session locks alone cannot say: after the
+/// player loads another glade the game still holds the first one's lock (seen
+/// 2026-12-10), so both are held and switching back changes nothing.
+#[derive(Debug, Default)]
+struct GameLog {
+    path: Option<PathBuf>,
+    read: u64,
+    /// None: the log said nothing yet. Some(None): a glade was closed.
+    last: Option<Option<String>>,
+    partial: String,
+}
+
+const OPEN_MARK: &str = "AsyncSaveCmd::OpenFile(SessionId(";
+const CLOSE_MARK: &str = "AsyncSaveCmd::CloseFile";
+
+impl GameLog {
+    fn from_env() -> Self {
+        GameLog { path: std::env::var_os("TGCOOP_GAME_LOG").map(PathBuf::from), ..Default::default() }
+    }
+
+    /// Reads what the game logged since the last call.
+    fn poll(&mut self) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(path) = &self.path else { return };
+        let Ok(mut f) = std::fs::File::open(path) else { return };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.read {
+            self.read = 0; // a new file
+            self.partial.clear();
+        }
+        if len == self.read || f.seek(SeekFrom::Start(self.read)).is_err() {
+            return;
+        }
+        let mut chunk = Vec::new();
+        // Bounded by what the file holds now; the game's log grows slowly.
+        if f.by_ref().take(len - self.read).read_to_end(&mut chunk).is_err() {
+            return;
+        }
+        self.read += chunk.len() as u64;
+        self.partial.push_str(&String::from_utf8_lossy(&chunk));
+        let complete = match self.partial.rfind('\n') {
+            Some(i) => {
+                let rest = self.partial.split_off(i + 1);
+                std::mem::replace(&mut self.partial, rest)
+            }
+            None => return,
+        };
+        for line in complete.lines() {
+            if let Some(event) = open_event(line) {
+                self.last = Some(event);
+            }
+        }
+    }
+}
+
+/// What a game log line says about the open glade: Some(Some(id)) opened, Some(None) closed.
+fn open_event(line: &str) -> Option<Option<String>> {
+    if let Some(i) = line.find(OPEN_MARK) {
+        let id = line.get(i + OPEN_MARK.len()..i + OPEN_MARK.len() + 36)?;
+        return is_uuid(id).then(|| Some(id.to_owned()));
+    }
+    line.contains(CLOSE_MARK).then_some(None)
+}
+
+/// The open glade: the game log's word when it has one, else the session lock that
+/// appeared last (`order`: held locks, oldest first).
+fn decide(log: &Option<Option<String>>, order: &[PathBuf]) -> Option<OpenGlade> {
+    let locks: Vec<OpenGlade> = order.iter().filter_map(|p| from_lock_path(p)).collect();
+    match log {
+        Some(None) => None,
+        Some(Some(id)) => locks.iter().find(|g| &g.id == id).cloned().or_else(|| {
+            // The lock not seen yet: the root of any other lock is the same folder.
+            locks.first().map(|g| OpenGlade { root: g.root.clone(), id: id.clone() })
+        }),
+        None => locks.last().cloned(),
+    }
+}
+
 /// Starts the thread that keeps [`open_glade`] current.
 pub fn start_watch() {
     std::thread::Builder::new()
         .name("tgcoop-glade-watch".into())
         .spawn(|| {
             let mut last: Option<OpenGlade> = None;
+            let mut game_log = GameLog::from_env();
+            let mut order: Vec<PathBuf> = Vec::new();
             loop {
                 let t0 = Instant::now();
-                let now = held_lock_files().iter().find_map(|p| from_lock_path(p));
+                let held = held_lock_files();
+                order.retain(|p| held.contains(p));
+                for p in held {
+                    if !order.contains(&p) {
+                        order.push(p);
+                    }
+                }
+                game_log.poll();
+                let now = decide(&game_log.last, &order);
                 let root = now.as_ref().map(|g| g.root.clone()).or_else(|| {
                     let id = crate::steam::my_id();
                     (id != 0).then(|| default_root(id)).flatten()
@@ -266,6 +356,42 @@ pub fn new_uuid() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    fn lock(root: &str, id: &str) -> PathBuf {
+        PathBuf::from(format!("{root}/tmp/session-locks/{id}.lock"))
+    }
+
+    const A: &str = "a8f101d1-5d03-455e-9747-e33f60f4c13b";
+    const B: &str = "e7c4d686-dd8b-4754-bcce-3f06f8a68ffc";
+
+    #[test]
+    fn the_game_log_decides_which_of_the_held_locks_is_open() {
+        // The owner's game on 2026-12-10: A open, then B loaded; both locks held after.
+        let order = vec![lock("/r", A), lock("/r", B)];
+        let lines = [
+            "2026-12-10T20:22:01.708Z INFO [country_core::systems::save::save_thread] [frame:0] AsyncSaveCmd::OpenFile(SessionId(a8f101d1-5d03-455e-9747-e33f60f4c13b))",
+            "2026-12-10T20:24:43.985Z INFO [country_core::systems::save::save_thread] [frame:9299] AsyncSaveCmd::CloseFile",
+            "2026-12-10T20:24:45.537Z INFO [country_core::systems::save::save_thread] [frame:9301] AsyncSaveCmd::OpenFile(SessionId(e7c4d686-dd8b-4754-bcce-3f06f8a68ffc))",
+            "2026-12-10T20:24:55.261Z INFO [country_core::systems::save::save_thread] [frame:9778] AsyncSaveCmd::OpenFile(SessionId(a8f101d1-5d03-455e-9747-e33f60f4c13b))",
+        ];
+        let mut log: Option<Option<String>> = None;
+        let mut seen = Vec::new();
+        for l in lines {
+            if let Some(e) = open_event(l) {
+                log = Some(e);
+            }
+            seen.push(decide(&log, &order).map(|g| g.id));
+        }
+        assert_eq!(seen, [Some(A.into()), None, Some(B.into()), Some(A.into())], "back to A with the same locks held");
+        // Without the log: the lock that appeared last.
+        assert_eq!(decide(&None, &order).map(|g| g.id), Some(B.into()));
+        assert_eq!(open_event("something else"), None);
+    }
 }
 
 #[cfg(test)]

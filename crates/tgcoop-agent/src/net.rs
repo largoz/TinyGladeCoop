@@ -180,6 +180,7 @@ pub(crate) fn start(binary_build: String) {
 /// a received glade once the game shows where its glades live.
 pub(crate) fn on_frame(steam_slot: Option<usize>) {
     finish_install();
+    watch_session_glade();
     if STEAM_STARTED.load(Ordering::Relaxed) {
         return;
     }
@@ -510,6 +511,70 @@ fn carry_out_client(c: &mut ClientState, effects: Vec<Effect>) {
     }
 }
 
+/// How long the open glade may differ from the session's before the session ends (the game
+/// closes and reopens files around a load).
+const AWAY_GRACE: Duration = Duration::from_millis(2500);
+static AWAY_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A session lives in one glade. When the host leaves it (loads another glade, or its
+/// history stops matching) the session ends: every player is told, and nothing more is
+/// sent or applied. A player who leaves it leaves the session. (2026-12-10: the host
+/// loaded another glade, its steps from there reached the joiner, whose copy then could
+/// not be loaded any more.)
+fn watch_session_glade() {
+    let open = glade::open_glade().map(|g| g.id);
+    let mut st = NET.lock().unwrap();
+    let session_glade = match &*st {
+        State::Host(h) => h.glade.clone(),
+        State::Client(c) => match &c.phase {
+            Phase::Live { glade } => Some(glade.clone()),
+            _ => None,
+        },
+        State::Idle => None,
+    };
+    let Some(session_glade) = session_glade else {
+        *AWAY_SINCE.lock().unwrap() = None;
+        return;
+    };
+    let away = open.as_deref() != Some(session_glade.as_str());
+    let why = if diverged() {
+        Some("this game's history stopped matching the session")
+    } else if away {
+        let mut since = AWAY_SINCE.lock().unwrap();
+        let t = *since.get_or_insert_with(Instant::now);
+        // Another glade open: at once; no glade at all: after a grace period.
+        (open.is_some() || t.elapsed() >= AWAY_GRACE).then_some(if open.is_some() {
+            "another glade was opened"
+        } else {
+            "the shared glade was closed"
+        })
+    } else {
+        *AWAY_SINCE.lock().unwrap() = None;
+        None
+    };
+    let Some(why) = why else { return };
+    *AWAY_SINCE.lock().unwrap() = None;
+    match &mut *st {
+        State::Host(h) => {
+            let reason = format!("the host left the shared glade ({why}): the session ended; join again to play together");
+            for p in h.players.values() {
+                p.link.send(&Msg::Reject { reason: reason.clone() });
+            }
+            for (_, link, _) in &h.waiting {
+                link.send(&Msg::Reject { reason: reason.clone() });
+            }
+            log::line(&format!("session ended: {why}; the players were told"));
+            *st = State::Idle;
+        }
+        State::Client(c) => {
+            log::line(&format!("left {}'s session: {why}", c.host_name));
+            c.phase = Phase::Over;
+        }
+        State::Idle => {}
+    }
+    DIVERGED.store(false, Ordering::Relaxed);
+}
+
 fn diverge(why: &str) {
     DIVERGED.store(true, Ordering::Relaxed);
     log::line(&format!("session DIVERGED: {why}; this game no longer follows the session"));
@@ -672,9 +737,22 @@ fn send_glade(link: &Link, files: &[(String, Vec<u8>)], done: &Msg) {
     link.send(done);
 }
 
-/// The local player's entries, in order (from `history`, on the history thread).
+/// The local player's entries, in order (from `history`, on the history thread). Sent only
+/// while this game shows the session's glade and still follows the session.
 pub(crate) fn local_entries(entries: Vec<Entry>) {
+    if diverged() {
+        return;
+    }
+    let open = glade::open_glade().map(|g| g.id);
     let mut st = NET.lock().unwrap();
+    let in_session_glade = match &*st {
+        State::Host(h) => h.glade.is_some() && open == h.glade,
+        State::Client(c) => matches!(&c.phase, Phase::Live { glade } if open.as_ref() == Some(glade)),
+        State::Idle => false,
+    };
+    if !in_session_glade {
+        return;
+    }
     for entry in entries {
         match &mut *st {
             State::Host(h) => {
