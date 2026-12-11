@@ -205,6 +205,30 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## Code mods next to tgcoop (0.3.12)
+
+The owner's decision (2026-12-12): what is not co-op stays out of the co-op mod, and `tgcoop`
+loads several mod libraries lying next to it (later a common core for Tiny Glade code mods, to
+be published for other modders). So `tgcoop` loads, after its agent, every library in the
+`mods` folder next to the agent (`.dll` on Windows, `.so` on Linux; by file name; the folder
+`TGCOOP_MODS_DIR` names instead, for tests). Linux: each goes into `LD_PRELOAD` through a link
+without spaces, as the agent does. Windows: each is loaded into the suspended game like the
+agent and its exported `tgcoop_start` runs before the game resumes; a mod that does not start
+is reported and left out, the game goes on.
+
+A mod built this way finds the game's functions and hooks them with this repository's crates
+(`tgcoop-core`'s analysis and hook list format, `tgcoop-hook`); until a common core holds that
+start-up once, each mod repeats it (on Windows about a second at the game's start). A mod
+must refuse to hook a function whose bytes differ from the executable file (another mod hooked
+it first): hooking one function twice needs the core's chaining. Checked on a test copy with a
+mod in the folder (found next to the agent and through `TGCOOP_MODS_DIR`; loaded before the
+game's `main`), and on Windows by a player (2026-12-12).
+
+The game's own mods cannot replace its texts: a replacement mod with `assets/lang/uk-UA.yml`
+(the game's modding guide says mods can replace "almost anything under assets/") was enabled
+for a glade on a test copy; the game reported the mod active (1 file), and the menu kept the
+game's text, after applying and after a restart.
+
 ## A new game settles before the host's glade opens (0.3.11)
 
 A player whose game had never run before (a new profile) and who joined at once crashed the

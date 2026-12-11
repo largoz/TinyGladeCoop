@@ -49,6 +49,7 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Windows | Works in a player's real game (2026-12-10): hooks, Steam, the Invite button, hosting and joining |
 | Undo/redo of the player | Taken from the edit chain itself; tested with simulated input (`--as-player`), not yet with a real keyboard |
 | Invite button in the game's menu | Works on Linux and Windows: button under Load in the game's language (all 15), opens Steam's invite dialog |
+| New in 0.3.12 | `tgcoop` loads code mods: every library in the `mods` folder next to it, after the co-op agent |
 | New in 0.3.11 | Hold Tab to see who is in the session (host, players, you), in the game's own hint style. Fixed: a player whose game had never run before crashed when joining right away |
 | New in 0.3.9 | A CO-OP tab in the game's Settings, in the game's own style: "Follow the host" (go along when the host opens another glade, or stay) and "Share my glades" (as the host, take the players along, or end the session there). When a game quits, the others are told at once |
 | Fixed in 0.3.8 | Joining a large glade (over ~500 KB) over Steam: Steam refused most of it and the joiner stayed in their own glade; messages now wait for room in Steam's send buffer |

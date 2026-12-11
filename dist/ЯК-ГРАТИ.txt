@@ -44,6 +44,10 @@
 - «Ділитися моїми галявинами» (коли хост — ти): гості йдуть за тобою в інші твої
   галявини. Вимкни, і сесія закінчиться, коли ти відкриєш іншу галявину.
 
+ІНШІ МОДИ З КОДОМ
+- tgcoop.exe підвантажує всі .dll з папки mods поруч із собою. Прибрати мод:
+  видалити його .dll.
+
 ПІД ЧАС СПІЛЬНОЇ ГРИ НЕ РОБИ ЦЬОГО
 - Якщо ти гість і відкриєш іншу галявину, ти вийдеш із сесії (повернутися — за новим
   запрошенням).
@@ -62,4 +66,4 @@ TinyGladeCoop — play Tiny Glade together (test version). Unofficial fan mod.
 the game from Steam). 3. Accept your friend's Steam invite. The game restarts into their
 glade by itself. Undo/redo are shared. To invite a friend: press Esc, then the Invite
 button under Load in the game's menu. Settings: Esc -> gear -> CO-OP tab ("Follow the
-host", "Share my glades"). Hold Tab to see who is in the session. Logs: %LOCALAPPDATA%\tgcoop\play
+host", "Share my glades"). Hold Tab to see who is in the session. Code mods: tgcoop loads every DLL in the mods folder next to it. Logs: %LOCALAPPDATA%\tgcoop\play

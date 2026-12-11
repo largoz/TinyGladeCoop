@@ -83,6 +83,9 @@ pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Resul
             let _ = writeln!(text, "  agent    none");
         }
     }
+    for m in &l.mods {
+        let _ = writeln!(text, "  mod      {}", m.display());
+    }
     let _ = writeln!(text, "  log      {}", l.log.display());
     let _ = writeln!(text, "  capture  {}", l.capture.display());
     if let Some(code) = l.exit_code {

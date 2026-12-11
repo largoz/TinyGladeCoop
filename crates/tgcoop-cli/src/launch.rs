@@ -16,6 +16,8 @@ use crate::output::CliError;
 use crate::testbed;
 
 pub const AGENT_ENV: &str = "TGCOOP_AGENT";
+/// Folder of code mods to load with the agent, instead of `mods` next to the agent.
+pub const MODS_ENV: &str = "TGCOOP_MODS_DIR";
 
 #[derive(Serialize)]
 pub struct Launched {
@@ -23,6 +25,8 @@ pub struct Launched {
     /// Folder with the agent's log, capture, control file and the pid.
     pub run_dir: PathBuf,
     pub agent: Option<PathBuf>,
+    /// Code mods loaded with the agent (the `mods` folder next to it).
+    pub mods: Vec<PathBuf>,
     pub log: PathBuf,
     pub capture: PathBuf,
     pub exit_code: Option<i32>,
@@ -40,6 +44,26 @@ pub fn default_agent() -> Option<PathBuf> {
     }
     let next_to_cli = std::env::current_exe().ok()?.with_file_name(agent_file_name());
     next_to_cli.is_file().then_some(next_to_cli)
+}
+
+/// Code mods to load after the agent: every library (`.dll` on Windows, `.so` elsewhere) in
+/// the folder `TGCOOP_MODS_DIR` names, else in `mods` next to the agent; by file name.
+pub fn code_mods(agent: &Path) -> Vec<PathBuf> {
+    let dir = std::env::var_os(MODS_ENV)
+        .map(PathBuf::from)
+        .or_else(|| agent.parent().map(|d| d.join("mods")));
+    let Some(dir) = dir else { return Vec::new() };
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    let mut mods: Vec<PathBuf> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
+        .filter_map(|p| fs::canonicalize(&p).ok())
+        .collect();
+    mods.sort();
+    mods
 }
 
 pub struct LaunchOptions<'a> {
@@ -189,7 +213,8 @@ fn spawn(
     for (k, v) in &opts.extra_env {
         cmd.env(k, v);
     }
-    platform_env(&mut cmd, isolated_home, agent.as_deref())?;
+    let mods = agent.as_deref().map(code_mods).unwrap_or_default();
+    platform_env(&mut cmd, isolated_home, agent.as_deref(), &mods)?;
     let log_len_before = fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     let mut child = cmd.spawn().map_err(|e| CliError::new("spawn", format!("{}: {e}", install.exe.display())))?;
     let pid = child.id();
@@ -202,6 +227,15 @@ fn spawn(
             Some(dll) => crate::inject_windows::inject_and_start(&child, dll),
             None => Ok(()),
         };
+        // Then the code mods: one that does not start is reported and left out, the game
+        // goes on.
+        if started.is_ok() {
+            for dll in &mods {
+                if let Err(e) = crate::inject_windows::inject_and_start(&child, dll) {
+                    eprintln!("tgcoop: mod {} not started: {}", dll.display(), e.message);
+                }
+            }
+        }
         if let Err(e) = started.and_then(|()| crate::inject_windows::resume(pid)) {
             let _ = child.kill();
             let _ = child.wait();
@@ -234,6 +268,7 @@ fn spawn(
         pid,
         run_dir: run_dir.to_path_buf(),
         agent,
+        mods,
         log,
         capture,
         exit_code,
@@ -241,7 +276,7 @@ fn spawn(
 }
 
 #[cfg(target_os = "linux")]
-fn platform_env(cmd: &mut Command, isolated_home: Option<&Path>, agent: Option<&Path>) -> Result<(), CliError> {
+fn platform_env(cmd: &mut Command, isolated_home: Option<&Path>, agent: Option<&Path>, mods: &[PathBuf]) -> Result<(), CliError> {
     // The game derives its data folder from HOME and ignores XDG_DATA_HOME (observed
     // 2026-12-10: with XDG_DATA_HOME set, it opened the owner's real save). So a testbed
     // gets its own HOME; the agent checks it against TGCOOP_TESTBED_HOME.
@@ -276,6 +311,9 @@ fn platform_env(cmd: &mut Command, isolated_home: Option<&Path>, agent: Option<&
         // LD_PRELOAD splits its list on spaces and colons, so the agent is reached
         // through a link at a path without either.
         preload.push(preload_link(agent)?.to_string_lossy().into_owned());
+    }
+    for m in mods {
+        preload.push(preload_link(m)?.to_string_lossy().into_owned());
     }
     if from_steam && let Ok(inherited) = std::env::var("LD_PRELOAD") {
         preload.extend(inherited.split([':', ' ']).filter(|p| !p.is_empty()).map(str::to_owned));
@@ -318,18 +356,19 @@ fn steam_overlay() -> Option<PathBuf> {
 
 /// A link to the agent at `$XDG_RUNTIME_DIR/tgcoop/libtgcoop_agent.so`.
 #[cfg(target_os = "linux")]
-fn preload_link(agent: &Path) -> Result<PathBuf, CliError> {
+fn preload_link(library: &Path) -> Result<PathBuf, CliError> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let dir = runtime.join("tgcoop");
     fs::create_dir_all(&dir).map_err(|e| CliError::new("io", e.to_string()))?;
-    let link = dir.join(agent_file_name());
+    let name = library.file_name().ok_or_else(|| CliError::new("io", format!("{}: no file name", library.display())))?;
+    let link = dir.join(name);
     // Replaced atomically (a link under a private name, renamed over): two launches at
     // once must not trip over each other's remove-then-create.
-    let tmp = dir.join(format!(".{}.{}", agent_file_name(), std::process::id()));
+    let tmp = dir.join(format!(".{}.{}", name.to_string_lossy(), std::process::id()));
     let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(agent, &tmp).map_err(|e| CliError::new("io", e.to_string()))?;
+    std::os::unix::fs::symlink(library, &tmp).map_err(|e| CliError::new("io", e.to_string()))?;
     fs::rename(&tmp, &link).map_err(|e| CliError::new("io", e.to_string()))?;
     let text = link.to_string_lossy();
     if text.contains([' ', ':', '\t']) {
@@ -339,7 +378,7 @@ fn preload_link(agent: &Path) -> Result<PathBuf, CliError> {
 }
 
 #[cfg(windows)]
-fn platform_env(cmd: &mut Command, _isolated_home: Option<&Path>, _agent: Option<&Path>) -> Result<(), CliError> {
+fn platform_env(cmd: &mut Command, _isolated_home: Option<&Path>, _agent: Option<&Path>, _mods: &[PathBuf]) -> Result<(), CliError> {
     use std::os::windows::process::CommandExt;
     // Started suspended: the agent's hooks go in before the game runs any code.
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -348,7 +387,7 @@ fn platform_env(cmd: &mut Command, _isolated_home: Option<&Path>, _agent: Option
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn platform_env(_cmd: &mut Command, _isolated_home: Option<&Path>, _agent: Option<&Path>) -> Result<(), CliError> {
+fn platform_env(_cmd: &mut Command, _isolated_home: Option<&Path>, _agent: Option<&Path>, _mods: &[PathBuf]) -> Result<(), CliError> {
     Err(CliError::new("unsupported", "launching is implemented for Linux and Windows"))
 }
 
