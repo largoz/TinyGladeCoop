@@ -12,10 +12,11 @@
 //! isteamfriends.h, isteamnetworkingmessages.h, steamnetworkingtypes.h) and every
 //! function used is exported by the game's own library (checked for build 25804425).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::log;
 
@@ -41,6 +42,13 @@ const IDENTITY_SIZE: usize = 136;
 const MSG_PEER_IDENTITY: usize = 16;
 /// Largest piece sent as one Steam message (Steam's limit for one reliable message is 512 KiB).
 const FRAGMENT: usize = 400 * 1024;
+/// k_EResultLimitExceeded: Steam holds too much unsent data for that peer already (its send
+/// buffer, 512 KiB by default). Seen 2026-12-11: a host's glade of 940 KB went out in four
+/// parts of ~350 KB back to back; Steam took the first and refused the next three, and the
+/// joiner got an incomplete glade. Such a piece waits and is sent again.
+const RESULT_LIMIT_EXCEEDED: i32 = 25;
+/// How long a peer's messages wait for room in Steam's send buffer before they are dropped.
+const SEND_PATIENCE: Duration = Duration::from_secs(120);
 
 #[repr(C)]
 struct CallbackMsg {
@@ -93,6 +101,12 @@ static REAL_NEXT_CALLBACK: AtomicUsize = AtomicUsize::new(0);
 static CALLS: Mutex<()> = Mutex::new(());
 /// Partly received fragmented messages, per peer.
 static PARTIAL: Mutex<Option<HashMap<u64, Vec<u8>>>> = Mutex::new(None);
+/// Steam messages waiting to go, per peer, in order (each already a piece with its header).
+static OUTBOX: Mutex<Option<HashMap<u64, VecDeque<Vec<u8>>>>> = Mutex::new(None);
+static OUTBOX_WAKE: Condvar = Condvar::new();
+static SENDER: std::sync::Once = std::sync::Once::new();
+/// Pieces Steam refused for lack of room and that were sent again later.
+static SEND_WAITS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 fn lookup(name: &str) -> usize {
@@ -486,26 +500,127 @@ fn open_url(url: &str) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("{url}: {e}"))
 }
 
-/// Sends one message (any size: split into fragments under Steam's limit).
+/// Sends one message (any size: split into fragments under Steam's limit). The message is
+/// queued and goes out from the agent's sender thread, in order per peer; the caller never
+/// waits for Steam (the game's own threads call this too).
 pub fn send(peer: u64, bytes: &[u8]) -> Result<(), String> {
-    let a = api().ok_or("Steam is not ready")?;
-    let id = identity(a, peer);
-    let pieces: Vec<&[u8]> = if bytes.len() <= FRAGMENT { vec![bytes] } else { bytes.chunks(FRAGMENT).collect() };
-    let last = pieces.len() - 1;
-    let _g = CALLS.lock().unwrap();
-    for (i, piece) in pieces.iter().enumerate() {
-        // Header byte: 0 whole message, 1 fragment with more to come, 2 last fragment.
-        let head = if last == 0 { 0u8 } else if i < last { 1 } else { 2 };
-        let mut buf = Vec::with_capacity(piece.len() + 1);
-        buf.push(head);
-        buf.extend_from_slice(piece);
-        // SAFETY: ready; Steam copies the buffer.
-        let r = unsafe { (a.send)((a.messages)(), &id, buf.as_ptr() as *const c_void, buf.len() as u32, SEND_FLAGS, CHANNEL) };
-        if r != RESULT_OK {
-            return Err(format!("Steam refused to send (EResult {r})"));
+    if api().is_none() {
+        return Err("Steam is not ready".into());
+    }
+    let pieces = pieces_of(bytes);
+    {
+        let mut g = OUTBOX.lock().unwrap();
+        g.get_or_insert_with(HashMap::new).entry(peer).or_default().extend(pieces);
+    }
+    SENDER.call_once(|| {
+        let _ = std::thread::Builder::new().name("tgcoop-steam-send".into()).spawn(sender_loop);
+    });
+    OUTBOX_WAKE.notify_one();
+    Ok(())
+}
+
+/// A message as Steam messages: header byte 0 whole message, 1 fragment with more to come,
+/// 2 last fragment.
+fn pieces_of(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let parts: Vec<&[u8]> = if bytes.len() <= FRAGMENT { vec![bytes] } else { bytes.chunks(FRAGMENT).collect() };
+    let last = parts.len() - 1;
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let head = if last == 0 { 0u8 } else if i < last { 1 } else { 2 };
+            let mut buf = Vec::with_capacity(part.len() + 1);
+            buf.push(head);
+            buf.extend_from_slice(part);
+            buf
+        })
+        .collect()
+}
+
+/// What one pass over the queues did.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pump {
+    sent: usize,
+    /// Peers that took at least one piece.
+    progressed: Vec<u64>,
+    /// Peers whose next piece Steam refused for lack of room (it stays queued).
+    waiting: Vec<u64>,
+    /// Peers whose queue was dropped: (peer, EResult, pieces dropped).
+    dropped: Vec<(u64, i32, usize)>,
+}
+
+/// Sends, for every peer, its queued pieces in order until Steam refuses one: for lack of
+/// room the piece stays first in the queue; on any other refusal the peer's queue is
+/// dropped (its connection is gone, and a message cut short is worse than none).
+fn pump(queues: &mut HashMap<u64, VecDeque<Vec<u8>>>, mut send: impl FnMut(u64, &[u8]) -> i32) -> Pump {
+    let mut out = Pump::default();
+    for (&peer, queue) in queues.iter_mut() {
+        while let Some(piece) = queue.front() {
+            match send(peer, piece) {
+                RESULT_OK => {
+                    queue.pop_front();
+                    out.sent += 1;
+                    if !out.progressed.contains(&peer) {
+                        out.progressed.push(peer);
+                    }
+                }
+                RESULT_LIMIT_EXCEEDED => {
+                    out.waiting.push(peer);
+                    break;
+                }
+                r => {
+                    out.dropped.push((peer, r, queue.len()));
+                    queue.clear();
+                }
+            }
         }
     }
-    Ok(())
+    queues.retain(|_, q| !q.is_empty());
+    out
+}
+
+fn sender_loop() {
+    let mut waiting_since: HashMap<u64, Instant> = HashMap::new();
+    loop {
+        let mut g = OUTBOX.lock().unwrap();
+        while g.as_ref().is_none_or(HashMap::is_empty) {
+            g = OUTBOX_WAKE.wait(g).unwrap();
+        }
+        let queues = g.as_mut().expect("not empty");
+        let result = pump(queues, |peer, piece| {
+            let _c = CALLS.lock().unwrap();
+            // Checked under CALLS: the shutdown guard clears READY, then waits for CALLS.
+            let Some(a) = api() else { return 0 };
+            let id = identity(a, peer);
+            // SAFETY: ready; Steam copies the buffer.
+            unsafe { (a.send)((a.messages)(), &id, piece.as_ptr() as *const c_void, piece.len() as u32, SEND_FLAGS, CHANNEL) }
+        });
+        // Patience per peer: a peer that took nothing for too long loses its queue.
+        let now = Instant::now();
+        waiting_since.retain(|p, _| result.waiting.contains(p) && !result.progressed.contains(p));
+        for &peer in &result.waiting {
+            let since = *waiting_since.entry(peer).or_insert(now);
+            if now.duration_since(since) > SEND_PATIENCE {
+                let n = queues.remove(&peer).map_or(0, |q| q.len());
+                waiting_since.remove(&peer);
+                log::line(&format!("sending to {peer} failed: Steam had no room for {}s; {n} pieces dropped", SEND_PATIENCE.as_secs()));
+            }
+        }
+        drop(g);
+        for (peer, r, n) in result.dropped {
+            log::line(&format!("sending to {peer} failed: Steam refused to send (EResult {r}); {n} pieces dropped"));
+        }
+        if !result.waiting.is_empty() {
+            SEND_WAITS.fetch_add(result.waiting.len() as u64, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Pieces waiting to go (all peers), and how often Steam had no room yet.
+pub fn send_status() -> serde_json::Value {
+    let queued: usize = OUTBOX.lock().unwrap().as_ref().map_or(0, |m| m.values().map(VecDeque::len).sum());
+    serde_json::json!({ "queued_pieces": queued, "waits_for_room": SEND_WAITS.load(Ordering::Relaxed) })
 }
 
 /// Every complete message received since the last call: (sender, bytes).
@@ -568,6 +683,63 @@ mod tests {
         assert_eq!(parse_connect("+connect_lobby 123"), None, "another game's invite");
         assert_eq!(parse_connect("+tgcoop_join"), None);
         assert_eq!(parse_connect("+tgcoop_join 0"), None);
+    }
+
+    #[test]
+    fn a_peer_without_room_keeps_its_pieces_in_order_and_others_go_on() {
+        // The case of 2026-12-11: Steam refuses pieces while its buffer for that peer is full.
+        let mut q: HashMap<u64, VecDeque<Vec<u8>>> = HashMap::new();
+        q.insert(1, VecDeque::from(vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]));
+        q.insert(2, VecDeque::from(vec![b"x".to_vec()]));
+        let mut room = 1; // peer 1 takes one piece, then has no room
+        let mut got: Vec<(u64, Vec<u8>)> = Vec::new();
+        let p = pump(&mut q, |peer, piece| {
+            if peer == 1 {
+                if room == 0 {
+                    return RESULT_LIMIT_EXCEEDED;
+                }
+                room -= 1;
+            }
+            got.push((peer, piece.to_vec()));
+            RESULT_OK
+        });
+        assert_eq!(p.sent, 2);
+        assert_eq!(p.waiting, vec![1]);
+        assert!(p.dropped.is_empty());
+        assert_eq!(q.get(&1).map(VecDeque::len), Some(2), "b and c wait");
+        assert!(!q.contains_key(&2), "the other peer is not held up");
+        // Room again: the rest goes, in order.
+        let p = pump(&mut q, |peer, piece| {
+            got.push((peer, piece.to_vec()));
+            RESULT_OK
+        });
+        assert_eq!(p.sent, 2);
+        assert!(q.is_empty());
+        let peer1: Vec<Vec<u8>> = got.iter().filter(|(p, _)| *p == 1).map(|(_, b)| b.clone()).collect();
+        assert_eq!(peer1, vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
+    }
+
+    #[test]
+    fn another_refusal_drops_that_peers_queue() {
+        let mut q: HashMap<u64, VecDeque<Vec<u8>>> = HashMap::new();
+        q.insert(1, VecDeque::from(vec![b"a".to_vec(), b"b".to_vec()]));
+        let p = pump(&mut q, |_, _| 3); // k_EResultNoConnection
+        assert_eq!(p.dropped, vec![(1, 3, 2)]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn a_large_message_becomes_ordered_fragments() {
+        let big = vec![7u8; FRAGMENT * 2 + 5];
+        let pieces = pieces_of(&big);
+        assert_eq!(pieces.len(), 3);
+        assert_eq!((pieces[0][0], pieces[1][0], pieces[2][0]), (1, 1, 2));
+        let mut whole = None;
+        for p in &pieces {
+            whole = reassemble(9, p);
+        }
+        assert_eq!(whole, Some(big));
+        assert_eq!(pieces_of(b"hi"), vec![vec![0, b'h', b'i']]);
     }
 
     #[test]

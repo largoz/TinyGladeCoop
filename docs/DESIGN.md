@@ -205,6 +205,25 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## Steam messages wait for room in Steam's send buffer (0.3.8)
+
+Steam keeps at most 512 KiB of unsent data per peer (`k_ESteamNetworkingConfig_SendBufferSize`,
+default) and refuses more with `k_EResultLimitExceeded` (25). The host sends a glade as parts
+of 256 KiB (~350 KB as base64 JSON) back to back. Live on 2026-12-11: a Windows host's glade
+of 939 012 bytes (445 steps); the host's log shows three `Steam refused to send (EResult 25)`
+per attempt, and the joiner got 275 355 of 939 012 bytes (the first part, 262 144, plus the
+small files after it) and stayed in its own glade ("the glade arrived incomplete"). Glades
+under ~500 KB had always gone through.
+
+0.3.8: `steam::send` only queues the message (per peer, in order, as Steam-sized pieces) and
+returns; a sender thread (`tgcoop-steam-send`) sends the pieces and, when Steam has no room,
+leaves the piece first in the queue and tries again 10 ms later. Other peers' pieces are not
+held up. Any other refusal drops that peer's queue (logged); a peer that takes nothing for
+120 s loses its queue (logged). No game thread waits on Steam any more. `status` shows
+`steam_send` (pieces queued, waits for room). Unit tests on the queue logic (`pump`): a peer
+out of room keeps its pieces in order and another peer goes on; checked to fail when a
+refused piece is given up, as before. Not yet seen live (needs two Steam accounts). `tools/follow-test.sh` (TCP) 16 of 16 with 0.3.8.
+
 ## Other players' entries replay in the game's replay mode (0.3.7)
 
 The decorator crashes of 0.3.3 to 0.3.6 ("No entry in DerivedDecoratorSubtypes", "Attempting

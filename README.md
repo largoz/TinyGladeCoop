@@ -49,6 +49,7 @@ Details and evidence: [docs/DESIGN.md](docs/DESIGN.md).
 | Windows | Works in a player's real game (2026-12-10): hooks, Steam, the Invite button, hosting and joining |
 | Undo/redo of the player | Taken from the edit chain itself; tested with simulated input (`--as-player`), not yet with a real keyboard |
 | Invite button in the game's menu | Works on Linux and Windows: button under Load in the game's language (all 15), opens Steam's invite dialog |
+| Fixed in 0.3.8 | Joining a large glade (over ~500 KB) over Steam: Steam refused most of it and the joiner stayed in their own glade; messages now wait for room in Steam's send buffer |
 | Fixed in 0.3.7 | The crashes with decorators (a window or door of another player arriving while you hold one, then placing yours next to it): other players' steps now replay the way the game's own undo does, in its replay mode, with your tool put away for that moment and given back after (docs/DESIGN.md "Other players' entries replay in the game's replay mode") |
 | Fixed in 0.3.6 | The Invite button is always there: a player invites friends into the host's session |
 | Fixed in 0.3.5 | Joining and following the host open the glade without restarting the game; other players' steps wait while your game is paused (sound); a player whose host left can be invited again; the agent stops calling Steam before the game shuts it down |

@@ -379,6 +379,7 @@ fn status() -> Value {
         "commander": crate::commander::dump(),
         "preview": crate::preview::status(),
         "replay_mode": crate::replay_mode::status(),
+        "steam_send": crate::steam::send_status(),
         "backup": crate::backup::status(),
         "invite_button": crate::ui::status(),
     })
