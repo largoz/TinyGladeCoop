@@ -96,6 +96,23 @@ fn sdl() -> Result<Sdl, String> {
     }
 }
 
+/// The player holds the left mouse button now (dragging something, or a click in progress);
+/// None when the game's SDL is not found.
+pub fn left_button_held() -> Option<bool> {
+    static F: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let f = *F.get_or_init(|| lookup("SDL_GetMouseState"));
+    if f == 0 {
+        return None;
+    }
+    // SAFETY: SDL2's `Uint32 SDL_GetMouseState(int *x, int *y)`; NULL pointers are allowed.
+    // It reads SDL's own copy of the button state (no event processing).
+    let buttons = unsafe {
+        let f = std::mem::transmute::<usize, unsafe extern "C" fn(*mut i32, *mut i32) -> u32>(f);
+        f(std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    Some(buttons & 1 != 0) // SDL_BUTTON_LMASK
+}
+
 /// The window system the game's SDL draws through ("x11", "wayland", "windows"), once its
 /// video system is up; None before that or when the game's SDL is not found.
 pub fn video_driver() -> Option<String> {
@@ -134,11 +151,13 @@ fn push(s: &Sdl, mut e: Event) -> Result<(), String> {
     }
 }
 
-/// Presses and releases a key. Names: escape.
+/// Presses and releases a key. Names: escape, z (the game's undo), x (its redo).
 pub fn key_tap(name: &str) -> Result<(), String> {
     let (scancode, sym) = match name {
         "escape" => (41u32, 27u32),
-        other => return Err(format!("unknown key {other:?} (known: escape)")),
+        "z" => (29, 122),
+        "x" => (27, 120),
+        other => return Err(format!("unknown key {other:?} (known: escape, z, x)")),
     };
     let s = sdl()?;
     let w = window(&s)?;
@@ -204,7 +223,8 @@ pub fn hover(x: i32, y: i32) -> Result<(), String> {
 }
 
 /// Presses the left button at `from`, moves to `to` in small steps, releases it there.
-pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
+/// A drag with the left button from `from` to `to`; the button is held `hold` longer at the end.
+pub fn drag(from: (i32, i32), to: (i32, i32), hold: std::time::Duration) -> Result<(), String> {
     const STEPS: i32 = 20;
     let s = sdl()?;
     let w = window(&s)?;
@@ -219,7 +239,7 @@ pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
         last = at;
         std::thread::sleep(STEP / 2);
     }
-    std::thread::sleep(STEP);
+    std::thread::sleep(STEP + hold);
     button(&s, w, to, false)?;
     std::thread::sleep(STEP);
     Ok(())

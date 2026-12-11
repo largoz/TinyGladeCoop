@@ -1,0 +1,1 @@
+{"edits": [{"DecoratorV5": {"Place": {}}}], "decorators": {"diffs": [[{"Wall": 31}, {"before": {}, "after": {"5": {"dst": {"Wall": {"coord": {"x": 12.5254, "y": 4.2643757}, "anchor": {"wall_height_relative_y": -3.7653284, "anchor_ws": [3.2772188, 4.2643757, -2.4270508], "corner": 0}}}, "ty": "CottageWindow", "rank": {"x": 1}, "seed": 0, "clv": 5, "allow_connection": false}}}]]}}

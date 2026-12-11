@@ -123,7 +123,8 @@ fn on_history_process(history: *mut u8, pending: *mut u8, reader: *const u8) {
     // HistoryCmd messages are only logged (their values are useful when reading a
     // session's log); local undo/redo reach the session from the chain itself, below.
     // SAFETY: `reader` is this system's MessageReader<HistoryCmd> for this call.
-    for (raw, action) in unsafe { unread_actions(reader) } {
+    let unread = unsafe { unread_actions(reader) };
+    for &(raw, action) in &unread {
         LOCAL_ACTIONS.fetch_add(1, Ordering::Relaxed);
         if raw >> 24 != REPLAY_MODE {
             log::line(&format!("HistoryCmd message {raw:#010x} ({action:?})"));
@@ -141,6 +142,11 @@ fn on_history_process(history: *mut u8, pending: *mut u8, reader: *const u8) {
         t.expect = None;
     }
     control::publish_view(view);
+    // The player's own undo or redo of this frame goes first: the game queues it after this
+    // hook, so an entry applied now would be undone or mixed with it.
+    if !unread.is_empty() {
+        return;
+    }
     if let Some((before, after)) = control::drain_on_main(history, pending, view) {
         let mut t = TRACKER.lock().unwrap();
         if t.base.is_some() {

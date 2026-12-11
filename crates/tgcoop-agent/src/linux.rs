@@ -38,6 +38,14 @@ extern "C" fn init() {
             tgcoop_core::VERSION,
             exe.display()
         ));
+        // Tests: let a debugger attach to this game (the kernel's ptrace scope refuses
+        // anything but a parent otherwise). Only inside a testbed, and only when asked.
+        if std::env::var_os(TESTBED_HOME_ENV).is_some() && std::env::var_os("TGCOOP_ALLOW_DEBUGGER").is_some() {
+            const PR_SET_PTRACER: libc::c_int = 0x5961_6d61;
+            // SAFETY: a prctl with plain integer arguments.
+            let r = unsafe { libc::prctl(PR_SET_PTRACER, libc::c_ulong::MAX) };
+            log::line(&format!("a debugger may attach to this test game (prctl returned {r})"));
+        }
         // Testbed guard: a testbed's game must run with the testbed's HOME, or it would
         // read and save the owner's real glades. Checked before the game's main runs.
         if let Some(expected) = std::env::var_os(TESTBED_HOME_ENV)

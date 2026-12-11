@@ -16,6 +16,7 @@
 #![cfg(target_arch = "x86_64")]
 
 pub mod apply;
+pub mod backup;
 pub mod capture;
 pub mod commander;
 pub mod control;
@@ -28,6 +29,7 @@ pub mod log;
 pub mod net;
 pub mod pause;
 pub mod preview;
+pub mod replay_mode;
 pub mod steam;
 pub mod ui;
 pub mod walls;
@@ -181,11 +183,13 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let deco_subtype = point(&a, &hooks, "decorators.subtype", bias)?;
     let deco_try_get = point(&a, &hooks, "decorators.try_get_subtype", bias)?;
     let deco_from = point(&a, &hooks, "decorators.history_state_from", bias)?;
-    let deco_derive = point(&a, &hooks, "decorators.derive_system", bias)?;
-    let deco_insert = point(&a, &hooks, "decorators.subtype_insert", bias)?;
+    let mode_manager = point(&a, &hooks, "history.mode_manager", bias)?;
+    let backup_system = point(&a, &hooks, "decorators.backup_system", bias)?;
     // Optional: without it, the pause menu's own hook still tells a pause.
     let paused_camera = point(&a, &hooks, "pause.camera", bias).and_then(|p| verify("pause.camera", &p, module.clone()).map(|()| p));
     let transient_id = point(&a, &hooks, "decorators.transient_id", bias).and_then(|p| verify("decorators.transient_id", &p, module.clone()).map(|()| p));
+    let storage_restore = point(&a, &hooks, "decorators.storage_restore", bias).and_then(|p| verify("decorators.storage_restore", &p, module.clone()).map(|()| p));
+    let dispatcher = point(&a, &hooks, "decorators.dispatcher", bias).and_then(|p| verify("decorators.dispatcher", &p, module.clone()).map(|()| p));
     let commander_update = point(&a, &hooks, "commander.update", bias).and_then(|p| verify("commander.update", &p, module.clone()).map(|()| p));
     // The wall id counter's offset, from new_wall's own code.
     let counter_offset = {
@@ -223,8 +227,8 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         ("decorators.subtype", &deco_subtype),
         ("decorators.try_get_subtype", &deco_try_get),
         ("decorators.history_state_from", &deco_from),
-        ("decorators.derive_system", &deco_derive),
-        ("decorators.subtype_insert", &deco_insert),
+        ("history.mode_manager", &mode_manager),
+        ("decorators.backup_system", &backup_system),
     ] {
         verify(id, p, module.clone())?;
     }
@@ -291,9 +295,13 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         let from = InlineHook::install(deco_from.addr, decorators::from_detour_address(), Some(deco_from.size))
             .map_err(|e| format!("decorators.history_state_from: {e}"))?;
         decorators::set_from_hook(from.trampoline());
-        let derive = InlineHook::install(deco_derive.addr, decorators::derive_entry_address(), Some(deco_derive.size))
-            .map_err(|e| format!("decorators.derive_system: {e}"))?;
-        decorators::set_derive_hook(derive.trampoline(), deco_insert.addr);
+        // Other players' entries go through the game's replay mode (see replay_mode).
+        let h = InlineHook::install(mode_manager.addr, replay_mode::entry_address(), Some(mode_manager.size))
+            .map_err(|e| format!("history.mode_manager: {e}"))?;
+        replay_mode::set_trampoline(h.trampoline());
+        let h = InlineHook::install(backup_system.addr, backup::system_entry_address(), Some(backup_system.size))
+            .map_err(|e| format!("decorators.backup_system: {e}"))?;
+        backup::set_system_trampoline(h.trampoline());
 
         match &transient_id {
             Ok(p) => match InlineHook::install(p.addr, preview::entry_address(), Some(p.size)) {
@@ -302,6 +310,25 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
             },
             Err(e) => log::line(&format!("decorators.transient_id not hooked: {e}")),
         }
+        // Probes, only for a trace (TGCOOP_TRACE_DECORATORS).
+        if backup::tracing() {
+            match &storage_restore {
+                Ok(p) => match InlineHook::install(p.addr, backup::restore_entry_address(), Some(p.size)) {
+                    Ok(h) => backup::set_restore_trampoline(h.trampoline()),
+                    Err(e) => log::line(&format!("decorators.storage_restore not hooked: {e}")),
+                },
+                Err(e) => log::line(&format!("decorators.storage_restore not hooked: {e}")),
+            }
+            #[cfg(unix)]
+            match &dispatcher {
+                Ok(p) => match InlineHook::install(p.addr, backup::dispatch_entry_address(), Some(p.size)) {
+                    Ok(h) => backup::set_dispatch_trampoline(h.trampoline()),
+                    Err(e) => log::line(&format!("decorators.dispatcher not hooked: {e}")),
+                },
+                Err(e) => log::line(&format!("decorators.dispatcher not hooked: {e}")),
+            }
+        }
+        let _ = (&storage_restore, &dispatcher);
         match &commander_update {
             Ok(p) => match InlineHook::install(p.addr, commander::entry_address(), Some(p.size)) {
                 Ok(h) => commander::set_trampoline(h.trampoline()),
@@ -319,7 +346,7 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     }
     log::line("hooks installed: app.update, history.multiedit_serialize, history.process");
     log::line(&format!(
-        "hooks installed: walls.new_wall, walls.new_wall_with_id (wall id counter at +{counter_offset:#x}), decorators.subtype"
+        "hooks installed: walls.new_wall, walls.new_wall_with_id (wall id counter at +{counter_offset:#x}), decorators.subtype, history.mode_manager, decorators.backup_system"
     ));
     // SAFETY: as above (before the game runs).
     match unsafe { install_invite_button(&ui_points) } {

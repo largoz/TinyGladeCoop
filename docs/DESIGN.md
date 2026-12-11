@@ -205,27 +205,75 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
-## Decorator subtypes: what 0.3.6 knows
+## Other players' entries replay in the game's replay mode (0.3.7)
 
-- Lookups of a decorator's subtype are inlined in several places (`dims_wall_space`,
-  reached from the placement tool's `calculate_decorator_wall_interaction_intent` while
-  the player holds a decorator), so the hook on the out-of-line `subtype` (0.3.3) covers
-  only part of them.
-- `derive_decorator_subtypes` runs once per frame (counted: one run per frame), clears
-  the table (`clear_no_drop`) and writes an entry per existing decorator. It is the only
-  caller of the table's insert. The agent writes provisional entries right after each run
-  (its return address is swapped for a stub), and a remote step that places decorators
-  waits until that happened once. Something else drops entries of decorators that do not
-  exist yet between two runs (seen every frame), so the entry is there only while the
-  decorator exists.
-- Test copy, the player holds a window over a wall while a remote window arrives on it:
-  0.3.5 panicked in 1 of 1 runs; 0.3.6 in 2 of 18. Every remaining panic names the remote
-  window ~200 frames after it arrived, at the moment the player places their own window
-  next to it: the placement drops the neighbour's entry for a moment, and only a remote
-  decorator lacks the data the game's own keep from their preview. **Not fixed.**
-- A remote change on a wall where the player previews a decorator: the conversion that
-  panicked on a preview is handed a copy with the preview flag cleared
-  (`decorators.history_state_from`); not seen to trigger in tests.
+The decorator crashes of 0.3.3 to 0.3.6 ("No entry in DerivedDecoratorSubtypes", "Attempting
+to capture a DecoratorHistoryState of a preview") had one cause, found with a frame-by-frame
+trace on a test copy (`TGCOOP_TRACE_DECORATORS=1`):
+
+- A decorator tool (place, move, rotate...) shows its preview by changing the real
+  `DecoratorStorage`. When it is picked it asks for a backup of all decorator state
+  (`DecoratorBackup`: the storage, three derived tables, the deferred op events, the
+  stairs), and while the player hovers it asks every frame for that backup to be restored
+  before it draws the preview again. `system_decorator::backup::create_or_restore_decorator_backup`
+  serves the requests (`DecoratorBackup` +0x282 request: 1 create, 2 restore; +0x281 held;
+  +0x280 drop after this run). Traced: one restore per frame while the window tool hovers
+  a wall.
+- The game's own undo never replays into a held backup: `mode_manager` sets `AppMode` to
+  `Replay` (9) and sends the command in the same run; the tool dispatcher sees the mode,
+  `ui_decorator_inactive` calls `DecoratorBackup::clear`, and only then does `history_process`
+  take the command. `finish_replay` gives the player their tool back once the pending
+  commands and the replay buffer are empty, and the tool takes a new backup. Traced: undo
+  and redo with the window tool hovering (mode 6 → 9 → 6, backup dropped the frame of the
+  switch, a new one 15 frames later).
+- Before 0.3.7 the agent queued another player's step straight into the pending history
+  commands. Traced (old path, a remote window while the window tool hovers): the replay
+  wrote the storage at frame 444 with the backup held; every frame after, the restore put
+  back the state from before the window, while other tables kept it. The next lookup of the
+  window from the placement tool panicked (frame 550 in that run). The same mechanism lets
+  the replay meet the preview itself (`decorator_edit.rs:183`, the owner's door crashes).
+  Not checked: whether, without a panic, the window stays missing from that player's world.
+
+0.3.7 replays another player's entry the way the game replays an undo. Hook
+`history.mode_manager` (required): at the entry of `mode_manager` (first parameter
+`ResMut<AppMode>`: value @0, changed tick @0x10, this run @0x1c, the same on Linux and
+Windows), when another player's entry waits and the mode is not `Replay`, `LoadGame` (10) or
+`Photomode` (16), the agent writes the change tick and `Replay`, as the game's own code does.
+The entry is applied in `history_process` only while the mode is `Replay` and no decorator
+backup is held or asked for (hook `decorators.backup_system`, required: the backup is the
+system's 8th parameter on both builds). In `Photomode` entries go as before (no previews;
+the replay mode would end it). While the player holds the left mouse button (dragging), the
+switch waits up to 300 frames. An entry also waits a frame when the player's own undo or
+redo is unread in the same frame (it would otherwise be mixed with it).
+
+Checked on a test copy (the window tool hovering a tower, then another player's window on
+the same wall, then local windows placed next to it; and variants: the remote window while
+the cursor moves, two remote windows in a row, a remote step with the wall tool held):
+before, the first scenario panicked in the first run (frame 550, `DecoratorId(1126)`); with
+0.3.7, 0 panics in 4 runs and 9 remote entries, each time `Replay` set in the frame the
+entry was taken, the tool's backup already dropped in that frame (`waited_for_tools: 0`),
+the replay never met a preview (`previews_passed: 0`), and the player's tool came back
+afterwards (window tool 6 → 6, wall tool 1 → 1).
+
+The check is kept as `tools/decor-test.sh` (one test copy, the scenario above). Its main
+check is the defect itself, counted by the agent: replay writes to the decorator storage
+while a tool holds its backup (probe on `DecoratorStorage::restore_decorators`, installed
+with `TGCOOP_TRACE_DECORATORS`). Calibrated: with `TGCOOP_TEST_OLD_REMOTE_ROUTE=1` (the route
+before 0.3.7) it fails (1 such write; that run did not panic, which is why "no panic" was a
+weak measure); with 0.3.7 it passes 15 of 15 checks in 3 runs. Also run with 0.3.7:
+`tools/follow-test.sh` 16 of 16, `tools/pause-test.sh` 10 of 10.
+
+Not verified: the wait for a held mouse button (`SDL_GetMouseState`): the tests' synthetic
+SDL events do not change SDL's button state, so only a real mouse can show it. A remote
+entry during a test drag was replayed without a panic.
+
+Removed with it: the provisional entries 0.3.6 wrote into `DerivedDecoratorSubtypes` after
+every run of its derive system (hooks `decorators.derive_system`, `decorators.subtype_insert`).
+The 0.3.6 measure "2 panics in 18 runs" was wrong as a measure of the fix: the panic needed a
+local placement to touch the reverted window in a narrow window of frames, so runs without a
+panic did not show the defect gone. Kept as last-resort nets, which log when they act: the
+hook on the out-of-line `subtype` (answers a remote decorator's plain wall variant on a
+miss) and the preview flag cleared for `DecoratorHistoryState::from` (below).
 
 ## Decorator subtypes (0.3.3)
 
@@ -245,7 +293,7 @@ no panic. The race itself did not happen on this machine in four runs (not repro
 
 Also found: a remote decorator change on a wall where the local player previews a
 decorator panics (`decorator_edit.rs:183 Attempting to capture a DecoratorHistoryState of
-a preview`); the game clears previews before its own undo/redo. **Not fixed yet.**
+a preview`); the game clears previews before its own undo/redo. Fixed in 0.3.7 (above).
 
 ## Plan
 
@@ -275,13 +323,6 @@ a preview`); the game clears previews before its own undo/redo. **Not fixed yet.
   invite names the host (and its rich presence does too), and the player tells the host
   (`Inviting`), which then accepts non-friends for 10 minutes. Checked with two test copies
   (the button, the message); the Steam part needs two accounts.
-- A remote decorator on a wall where the local player previews one panics
-  (`decorator_edit.rs:183`): hold such entries until the preview is gone. Found so far:
-  the preview flag is `DecoratorInfo+0x58`; the panic comes from
-  `DecoratorStorage::restore_decorators`; the placement tool (`ui_place_decorator`) takes
-  transient ids (`TransientDecoratorIdGen::generate`) when a preview is (re)created: 1 call
-  over 2 s with a still cursor in one probe, ~100 in a run with more cursor movement. So
-  that call alone does not tell when the preview is gone.
 - **Pause (0.3.5):** while the game is paused, other players' entries wait
   (`pause.camera`: `paused_main_camera_update` runs only while paused; and the pause
   menu's own column). Checked with two test copies (`tools/pause-test.sh`).

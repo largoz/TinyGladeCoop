@@ -171,7 +171,7 @@ enum AgentAction {
     Join { steam_id: String },
     /// Open Steam's invite dialog in the game (Steam overlay)
     Invite,
-    /// Tests: press a key in the game (escape)
+    /// Tests: press a key in the game (escape, z, x)
     Key { key: String },
     /// Tests: left-click the game window at x, y (window coordinates)
     Click {
@@ -182,7 +182,15 @@ enum AgentAction {
         right: bool,
     },
     /// Tests: press the left button at x1, y1, move to x2, y2 and release there
-    Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
+    Drag {
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        /// Keep the button down this many milliseconds at the end
+        #[arg(long, default_value_t = 0)]
+        hold_ms: u64,
+    },
     /// Open a glade (its folder name) without restarting the game
     Load { glade: String },
     /// Tests: move the mouse to x, y without a button
@@ -393,8 +401,8 @@ fn main() {
                     extra = serde_json::json!({ "glade": glade });
                     ("load", None, false, false, None)
                 }
-                AgentAction::Drag { x1, y1, x2, y2 } => {
-                    extra = serde_json::json!({ "x1": x1, "y1": y1, "x2": x2, "y2": y2 });
+                AgentAction::Drag { x1, y1, x2, y2, hold_ms } => {
+                    extra = serde_json::json!({ "x1": x1, "y1": y1, "x2": x2, "y2": y2, "hold_ms": hold_ms });
                     ("drag", None, false, false, None)
                 }
             };

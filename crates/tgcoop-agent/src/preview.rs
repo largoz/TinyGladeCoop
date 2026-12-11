@@ -71,9 +71,24 @@ pub(crate) fn set_trampoline(addr: usize) {
     TRAMPOLINE.store(addr, Ordering::SeqCst);
 }
 
-extern "C" fn pre() {
+/// `TransientDecoratorIdGen`: {&mut DecoratorIdGen (a u32 counter) @0, offset u64 @8,
+/// commit bool @0x10}. `generate` gives counter + offset and moves the offset (a preview), or
+/// gives the counter and moves the counter (a placed decorator).
+extern "C" fn pre(generator: *const usize) {
     CALLS.fetch_add(1, Ordering::Relaxed);
     LAST_FRAME.store(frame::frames().max(1), Ordering::Relaxed);
+    // Read only for a trace: the layout is known for the Linux build alone.
+    if generator.is_null() || !crate::backup::tracing() {
+        return;
+    }
+    // SAFETY: the generator the game passes to `generate`, laid out as above.
+    let (counter_at, offset, commit) = unsafe { (*generator, *generator.add(1), *(generator.add(2) as *const u8)) };
+    if counter_at == 0 {
+        return;
+    }
+    // SAFETY: the game's DecoratorIdGen resource.
+    let counter = unsafe { *(counter_at as *const u32) };
+    crate::backup::trace(&format!("id generate: counter {counter} offset {offset} commit {commit}"));
 }
 
 pub fn status() -> serde_json::Value {

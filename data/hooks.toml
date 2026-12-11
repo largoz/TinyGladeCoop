@@ -93,26 +93,39 @@ required = false
 note = "The decorator placement tool (ui_place_decorator) takes a transient id here for the preview under the cursor. A remote decorator change on a wall that holds such a preview panics (decorator_edit.rs:183 'capture a DecoratorHistoryState of a preview')."
 
 [[hook]]
+id = "history.mode_manager"
+symbol = "country_core::systems::mode_manager::mode_manager"
+role = "apply"
+required = true
+note = "Switches the app mode, and for an undo or redo first sets AppMode to Replay (9) so every tool drops its preview before the replay. The agent does the same for another player's entry, at this system's entry (first parameter: ResMut<AppMode>, value @0, changed tick @0x10, this run @0x1c)."
+
+[[hook]]
+id = "decorators.backup_system"
+symbol = "system_decorator::backup::create_or_restore_decorator_backup"
+role = "apply"
+required = true
+note = "The system that serves the decorator tools' backup requests, once per frame. A tool's preview lives in the real DecoratorStorage; the tool asks for a backup of the whole decorator state before it and for a restore whenever the preview changes. Eighth parameter: ResMut<DecoratorBackup> (bytes +0x280 drop after this run, +0x281 held, +0x282 request: 1 create, 2 restore)."
+
+[[hook]]
+id = "decorators.dispatcher"
+symbol = "system_decorator::ui_systems::ui_decorator_affordance_dispatch::ui_dispatch_decorator_affordance"
+role = "frame"
+required = false
+note = "Decides every frame which decorator tool acts (place, move, rotate... or none). Probe only (TGCOOP_TRACE_DECORATORS)."
+
+[[hook]]
+id = "decorators.storage_restore"
+symbol = "country_core::resources::walls::decorator_storage::DecoratorStorage::restore_decorators"
+role = "frame"
+required = false
+note = "Where a replayed step (undo, redo, another player's) writes its decorators into the storage; called from replay_pop_bucket. Probe only (TGCOOP_TRACE_DECORATORS)."
+
+[[hook]]
 id = "decorators.history_state_from"
 symbol = "<country_core::resources::history::decorator_edit::DecoratorHistoryState as core::convert::From<&country_core::resources::walls::decorator::DecoratorInfo>>::from"
 role = "apply"
 required = true
 note = "Replaying a decorator change turns each decorator of the wall into history state here and panics on a preview (decorator_edit.rs:183): another player's change can meet the local player's preview on the same wall (2026-12-10, twice). Args (sret, &DecoratorInfo); the preview flag is DecoratorInfo+0x58 on both builds. The agent passes a copy with the flag cleared."
-
-[[hook]]
-id = "decorators.derive_system"
-symbol = "system_decorator::derive_decorator_subtype::derive_decorator_subtypes"
-role = "apply"
-required = true
-note = "The system that fills DerivedDecoratorSubtypes, with exclusive access to it: its first argument is the ResMut, whose first word is the table (a hashbrown map DecoratorId u32 -> DecoratorSubtype u8, hasher at +0x20). The agent adds provisional subtypes for decorators that remote steps are about to bring, before those steps are applied: wall building and the local placement tool look subtypes up in inlined code (decorator_subtype.rs:86 via dims_wall_space) and panic on a decorator that has none yet (2026-12-10, a host and a test copy)."
-
-[[hook]]
-id = "decorators.subtype_insert"
-symbol = "hashbrown::map::HashMap<K,V,S,A>::insert"
-called_from = "system_decorator::derive_decorator_subtype::derive_decorator_subtypes"
-role = "apply"
-required = true
-note = "The table's own insert, as the derive system calls it: (&mut map, DecoratorId u32, DecoratorSubtype u8) -> Option<DecoratorSubtype>."
 
 [[hook]]
 id = "history.finish_recording"

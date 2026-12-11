@@ -12,7 +12,8 @@
 //! {"token": "...", "cmd": "invite"}                                       (Steam overlay invite dialog)
 //! {"token": "...", "cmd": "key", "key": "escape"}                         (tests: a key press)
 //! {"token": "...", "cmd": "click", "x": 640, "y": 360}                    (tests: a left click)
-//! {"token": "...", "cmd": "drag", "x1": 600, "y1": 400, "x2": 700, "y2": 400} (tests: a drag)
+//! {"token": "...", "cmd": "drag", "x1": 600, "y1": 400, "x2": 700, "y2": 400} (tests: a drag;
+//!   "hold_ms": the button stays down that long at the end)
 //! ```
 //!
 //! `apply` without `as_local` treats the step as a peer's (applied, not sent on); with
@@ -63,12 +64,9 @@ struct Job {
 }
 
 impl Job {
-    /// A step that places decorators can go once their subtypes are in the game's table.
-    fn decorators_ready(&self) -> bool {
-        match &self.action {
-            Action::Apply(json) => crate::decorators::ready_for(json),
-            _ => true,
-        }
+    /// A peer's step given by a test (no session): taken the way another player's is.
+    fn peer_test(&self) -> bool {
+        !self.remote && !self.forward && !self.as_player
     }
 
     fn remote(action: Action) -> Self {
@@ -80,6 +78,23 @@ static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static VIEW: Mutex<Option<HistoryView>> = Mutex::new(None);
 static APPLIED: AtomicU64 = AtomicU64::new(0);
 static REMOTE_ACTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Another player's entry waits at the front of the queue and could go now but for the
+/// game's mode (asked by `mode_manager`'s hook, which then switches to Replay).
+pub(crate) fn remote_entry_waiting() -> bool {
+    let settled = VIEW.lock().unwrap().is_some_and(|v| !v.recording && v.pending == 0);
+    if !settled {
+        return false;
+    }
+    // The network's lock before the queue's, as in drain_on_main.
+    let live = net::tracking() && !crate::pause::paused();
+    let queue = QUEUE.lock().unwrap();
+    match queue.front() {
+        Some(j) if j.remote => live,
+        Some(j) if j.peer_test() => true,
+        _ => false,
+    }
+}
 
 pub(crate) fn publish_view(v: HistoryView) {
     *VIEW.lock().unwrap() = Some(v);
@@ -144,10 +159,11 @@ pub(crate) fn drain_on_main(history: *mut u8, pending: *mut u8, view: HistoryVie
         let mut queue = QUEUE.lock().unwrap();
         let ready = match queue.front() {
             None => false,
-            // A step that brings decorators waits until their subtypes are written ahead.
-            Some(j) if j.remote => live && j.decorators_ready(),
-            // A peer's step given by a test (no session): the same wait for its decorators.
-            Some(j) if !j.forward && !j.as_player => j.decorators_ready(),
+            // Another player's entry: replayed in the game's replay mode, as an undo is (see
+            // replay_mode).
+            Some(j) if j.remote => live && crate::replay_mode::ready_for_remote(),
+            // A peer's step given by a test (no session): the same way.
+            Some(j) if j.peer_test() => crate::replay_mode::ready_for_remote(),
             Some(_) => true,
         };
         if !ready {
@@ -279,7 +295,11 @@ fn dispatch(req: &Value) -> Value {
         Some("drag") => {
             let at = |k: &str| req.get(k).and_then(Value::as_i64).map(|v| v as i32);
             return match (at("x1"), at("y1"), at("x2"), at("y2")) {
-                (Some(x1), Some(y1), Some(x2), Some(y2)) => match crate::input::drag((x1, y1), (x2, y2)) {
+                (Some(x1), Some(y1), Some(x2), Some(y2)) => match crate::input::drag(
+                    (x1, y1),
+                    (x2, y2),
+                    Duration::from_millis(req.get("hold_ms").and_then(Value::as_u64).unwrap_or(0).min(60_000)),
+                ) {
                     Ok(()) => json!({"ok": true, "data": {"dragged": [[x1, y1], [x2, y2]]}}),
                     Err(e) => json!({"ok": false, "error": e}),
                 },
@@ -358,6 +378,8 @@ fn status() -> Value {
         "decorators": crate::decorators::status(),
         "commander": crate::commander::dump(),
         "preview": crate::preview::status(),
+        "replay_mode": crate::replay_mode::status(),
+        "backup": crate::backup::status(),
         "invite_button": crate::ui::status(),
     })
 }
