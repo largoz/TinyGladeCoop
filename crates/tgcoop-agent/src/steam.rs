@@ -271,6 +271,10 @@ fn guard_shutdown(api: &Api) {
 /// Stands in for `SteamAPI_Shutdown()`: the agent stops calling Steam (and waits for a call
 /// in flight), then Steam shuts down.
 unsafe extern "C" fn shutdown_guard() {
+    // The game is quitting: the others are told first (a quiet exit went unnoticed by the
+    // other side until it sent something, 2026-12-11), and the message gets a moment to go.
+    let _ = std::panic::catch_unwind(crate::net::on_game_exit);
+    flush(std::time::Duration::from_millis(500));
     READY.store(false, Ordering::Release);
     drop(CALLS.lock());
     let real = REAL_SHUTDOWN.load(Ordering::SeqCst);
@@ -614,6 +618,15 @@ fn sender_loop() {
             SEND_WAITS.fetch_add(result.waiting.len() as u64, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// Waits until every queued piece went to Steam, at most `limit`.
+pub fn flush(limit: Duration) {
+    let t0 = Instant::now();
+    while t0.elapsed() < limit && OUTBOX.lock().unwrap().as_ref().is_some_and(|m| !m.is_empty()) {
+        OUTBOX_WAKE.notify_one();
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

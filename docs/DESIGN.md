@@ -205,6 +205,46 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## The Co-op tab in the game's Settings (0.3.9)
+
+The Settings screen (`do_gui_escape_menu_settings`) fills its template's slots with closures
+every frame it shows. One draws the tab row: per tab `menu_button(text)`, `max_width(280)`,
+`align(2)`, `on_click(sound 4)`, `force_highlight(current)`, and `NextEscMenuState::set` on a
+click. Another draws the current tab's rows (`ui_settings_game`, `ui_settings_audio`...), each a
+`tweaker` ("label < value >"); for Yes/No settings `tweaker::<bool>(node, label,
+&HintTracker::text(tracker, 1, 0), TweakerWidth::default(), &mut bool) -> changed`, the tracker
+being the closure's env[2]. All of this was read from the Linux code and checked against the
+Windows build (same layouts; on Windows the f32 goes on the stack after the hint).
+
+The agent (`settings_tab.rs`) adds a CO-OP tab after the game's with the same calls; while it
+is current the game's tabs get `force_highlight(false)` and the content closure draws the mod's
+rows instead (the game's Yes/No row on the mod's own bools, so the values read "Yes/No" or
+"Увімкнути/Вимкнути" in the game's language). Any `NextEscMenuState::set` (another tab, Back,
+closing) makes the game's tab current again. Settings are kept in `coop-settings.json` next to
+the agent's log (`tgcoop_core::settings`; a missing or broken file means the defaults).
+
+Rows: "Follow the host" (a player: when the host opens another glade, go along; off: stay in the
+shared glade, say Bye, leave) and "Share my glades" (the host: off ends the session where it
+opens another glade; the players keep the shared glade). More rows come with their features
+(join requests, notifications, the player list). Tab names in all 15 languages, row labels in
+English, Ukrainian and Russian (others show English).
+
+Checked on a test copy: the tab shows and fits in English and Ukrainian (seven tabs on one row),
+the rows draw and switch, the file is written; `tools/follow-test.sh` in three modes
+(`TGCOOP_FOLLOW_MODE=follow|nofollow|noshare`, each copy gets its settings before it starts):
+follow 16/16, nofollow 11/11 (t2 told, stays, the host learns), noshare 10/10 (session ended,
+t2 told and stays).
+
+## The others are told when the game quits (0.3.9)
+
+A host that closed its game went unnoticed by its players until they sent something (live,
+2026-12-11: the player's agent still showed the session "live" 20 minutes later). The agent's
+guard on `SteamAPI_Shutdown` now first tells the others (a player says Bye; a host sends its
+players "the host closed the game: the session ended") and waits up to 0.5 s for the send queue
+to empty, then lets Steam shut down. A player told so is free again (joinable, a new invite
+works), as after a lost connection. `tools/pause-test.sh` checks it (11/11): "the quitting host
+told the player".
+
 ## A crash on Windows leaves its address in the agent's log (0.3.8)
 
 0.3.7 crashed three times at start on a player's Windows machine (2026-12-11, 22:04-22:06),

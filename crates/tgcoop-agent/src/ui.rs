@@ -50,6 +50,11 @@ pub(crate) fn set_locale(locale: &str) {
     }
 }
 
+/// The game's language, e.g. "uk-UA" ("" before the game said).
+pub(crate) fn locale() -> String {
+    LOCALE.lock().unwrap().clone()
+}
+
 /// The button's text in the game's language (the table is `tgcoop_core::i18n::INVITE`).
 fn label() -> &'static str {
     tgcoop_core::i18n::invite_label(&LOCALE.lock().unwrap())

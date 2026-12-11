@@ -29,6 +29,44 @@ pub const INVITE: &[(&str, &str)] = &[
     ("zh-CN", "邀请"),
 ];
 
+/// The name of the mod's tab in the game's Settings (shown upper-cased, like the game's own
+/// tabs). Every character is in the game's fonts (as for [`INVITE`]).
+pub const COOP_TAB: &[(&str, &str)] = &[
+    ("en-US", "Co-op"),
+    ("de-DE", "Koop"),
+    ("es-ES", "Cooperativo"),
+    ("fr-FR", "Coop"),
+    ("it-IT", "Cooperativa"),
+    ("ja-JP", "協力"),
+    ("ko-KR", "협동"),
+    ("no-NO", "Samarbeid"),
+    ("pl-PL", "Kooperacja"),
+    ("pt-BR", "Cooperativo"),
+    ("ru-RU", "Кооп"),
+    ("sv-SE", "Samarbete"),
+    ("tr-TR", "Ortak oyun"),
+    ("uk-UA", "Кооп"),
+    ("zh-CN", "合作"),
+];
+
+/// Rows of the mod's tab: (setting, its label per language). A language missing here shows
+/// English.
+pub const COOP_ROWS: &[(&str, &[(&str, &str)])] = &[
+    ("follow_host", &[("en-US", "Follow the host"), ("uk-UA", "Іти за хостом"), ("ru-RU", "Следовать за хостом")]),
+    ("share_glades", &[("en-US", "Share my glades"), ("uk-UA", "Ділитися моїми галявинами"), ("ru-RU", "Делиться моими полянами")]),
+];
+
+/// The mod's tab name for a locale (same fallback as the Invite button).
+pub fn coop_tab_label(locale: &str) -> &'static str {
+    lookup(COOP_TAB, locale).unwrap_or("Co-op")
+}
+
+/// A row label of the mod's tab, by its setting name (English when the language has none).
+pub fn coop_row_label(row: &str, locale: &str) -> &'static str {
+    let Some((_, table)) = COOP_ROWS.iter().find(|(name, _)| *name == row) else { return "" };
+    lookup(table, locale).or_else(|| lookup(table, FALLBACK)).unwrap_or("")
+}
+
 /// Norwegian Bokmål and Nynorsk codes, which the game files as `no`.
 const LANGUAGE_ALIASES: &[(&str, &str)] = &[("nb", "no"), ("nn", "no")];
 
@@ -88,6 +126,22 @@ pub fn untranslated(languages: &[String]) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_coop_tab_and_rows_have_a_text_in_every_language() {
+        for (code, _) in INVITE {
+            assert_ne!(coop_tab_label(code), "", "{code}");
+            for (row, _) in COOP_ROWS {
+                assert_ne!(coop_row_label(row, code), "", "{row} in {code}");
+            }
+        }
+        assert_eq!(coop_tab_label("uk-UA"), "Кооп");
+        assert_eq!(coop_row_label("follow_host", "uk-UA"), "Іти за хостом");
+        assert_eq!(coop_row_label("follow_host", "de-DE"), "Follow the host", "English for a language without rows");
+        assert_eq!(coop_row_label("nope", "en-US"), "");
+        // Every language with an Invite word has a tab name: one table must not lag the other.
+        assert_eq!(COOP_TAB.len(), INVITE.len());
+    }
 
     #[test]
     fn every_language_of_the_game_has_its_own_text() {

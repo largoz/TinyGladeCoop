@@ -12,6 +12,7 @@ pub mod game;
 pub mod i18n;
 pub mod proto;
 pub mod session;
+pub mod settings;
 pub mod steam;
 pub mod vdf;
 

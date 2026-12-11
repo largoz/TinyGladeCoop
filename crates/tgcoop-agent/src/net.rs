@@ -327,6 +327,29 @@ pub fn on_invite_pressed() {
 /// Steam says the connection with `peer` is gone (2026-12-10: the host closed its game
 /// while this one restarted to follow it, and this game stayed "joining" for good: no
 /// Invite button, and the host's next invite refused as "already in a session").
+/// The game is quitting: a player says Bye to its host; a host tells its players the
+/// session ended (they keep the shared glade).
+pub(crate) fn on_game_exit() {
+    let st = NET.lock().unwrap();
+    match &*st {
+        State::Client(c) if matches!(c.phase, Phase::Live { .. } | Phase::Resuming { .. } | Phase::Hello) => {
+            c.host.send(&Msg::Bye);
+            log::line(&format!("the game is quitting: told {} (Bye)", c.host_name));
+        }
+        State::Host(h) if !h.players.is_empty() || !h.waiting.is_empty() => {
+            let reason = "the host closed the game: the session ended; the shared glade is yours to keep";
+            for p in h.players.values() {
+                p.link.send(&Msg::Reject { reason: reason.into() });
+            }
+            for (_, link, _) in &h.waiting {
+                link.send(&Msg::Reject { reason: reason.into() });
+            }
+            log::line("the game is quitting: the players were told the session ended");
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn peer_lost(peer: u64) {
     on_disconnect(Key::Steam(peer));
     if matches!(&*NET.lock().unwrap(), State::Client(c) if matches!(c.phase, Phase::Over)) {
@@ -444,12 +467,30 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
             h.session.leave(id);
         }
         (Some(_), Msg::Ping) => link.send(&Msg::Pong),
+        // A player who was to follow into the new glade does not (Follow the host: No).
+        (None, Msg::Bye) => {
+            let before = h.waiting.len();
+            h.waiting.retain(|(k, _, _)| *k != key);
+            if h.waiting.len() < before {
+                log::line("a player does not follow into the new glade (their choice): left the session");
+            }
+        }
         _ => {}
     }
 }
 
 fn client_message(c: &mut ClientState, msg: Msg) {
     match msg {
+        Msg::Moving { host_name }
+            if matches!(c.phase, Phase::Live { .. } | Phase::Resuming { .. }) && !crate::settings_tab::settings().follow_host =>
+        {
+            // The player's choice (Settings > Co-op > Follow the host: No): stay here.
+            log::line(&format!("{host_name} opened another glade: not following (Follow the host is off); this glade is kept"));
+            control::drop_remote_jobs();
+            c.host.send(&Msg::Bye);
+            c.phase = Phase::Over;
+            steam::set_joinable(true);
+        }
         Msg::Moving { host_name } if matches!(c.phase, Phase::Live { .. } | Phase::Resuming { .. }) => {
             log::line(&format!("{host_name} opened another glade: following (this glade is kept)"));
             let dropped = control::drop_remote_jobs();
@@ -462,6 +503,8 @@ fn client_message(c: &mut ClientState, msg: Msg) {
         Msg::Reject { reason } => {
             log::line(&format!("the host refused: {reason}"));
             c.phase = Phase::Over;
+            // Free again: friends can join this game, and a new invite works.
+            steam::set_joinable(true);
         }
         Msg::GladePart { path, offset, data } => {
             if matches!(c.phase, Phase::Hello) {
@@ -677,6 +720,22 @@ fn watch_session_glade() {
                 p.link.send(&Msg::Reject { reason: reason.into() });
             }
             log::line("session ended: this game's history stopped matching it; the players were told");
+            *st = State::Idle;
+        }
+        State::Host(h) if !crate::settings_tab::settings().share_glades => {
+            // The host's choice (Settings > Co-op > Share my glades: No): the session stays
+            // behind; the players keep the shared glade.
+            let reason = "the host opened another glade and does not share it: the session ended; the shared glade is yours to keep";
+            for p in h.players.values() {
+                p.link.send(&Msg::Reject { reason: reason.into() });
+            }
+            for (_, link, _) in &h.waiting {
+                link.send(&Msg::Reject { reason: reason.into() });
+            }
+            log::line(&format!(
+                "glade {} is open now: the session ended there (Share my glades is off); the players were told",
+                open.as_deref().unwrap_or("?")
+            ));
             *st = State::Idle;
         }
         State::Host(h) => {

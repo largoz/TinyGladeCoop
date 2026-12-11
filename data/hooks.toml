@@ -128,6 +128,78 @@ required = true
 note = "Replaying a decorator change turns each decorator of the wall into history state here and panics on a preview (decorator_edit.rs:183): another player's change can meet the local player's preview on the same wall (2026-12-10, twice). Args (sret, &DecoratorInfo); the preview flag is DecoratorInfo+0x58 on both builds. The agent passes a copy with the flag cleared."
 
 [[hook]]
+id = "ui.settings_tabs"
+symbol = "tiny_glade::gui::settings::do_gui_escape_menu_settings::{{closure}}"
+calls = [
+    "country_core::resources::gui::NextEscMenuState::set",
+    "toolbar::mei::widgets::MenuButtonView::force_highlight",
+]
+role = "ui"
+required = false
+note = "Draws the Settings screen's row of tabs, every frame it shows, as (env, &mut NodeContext): per tab menu_button, max_width(280), align(2), on_click(4), force_highlight(current), and NextEscMenuState::set on a click. The agent adds its Co-op tab after the game's."
+
+[[hook]]
+id = "ui.settings_content"
+symbol = "tiny_glade::gui::settings::do_gui_escape_menu_settings::{{closure}}"
+calls = [
+    "tiny_glade::gui::settings::ui_settings_game",
+    "tiny_glade::gui::settings::ui_settings_audio",
+]
+role = "ui"
+required = false
+note = "Draws the current tab's rows as (env, &mut NodeContext); env[2] is the hint tracker the game's tabs receive. While the Co-op tab is current the agent draws its rows instead."
+
+[[hook]]
+id = "ui.menu_button_max_width"
+symbol = "toolbar::mei::widgets::MenuButtonView::max_width"
+role = "ui"
+required = false
+note = "fn max_width(self, f32) -> MenuButtonView."
+
+[[hook]]
+id = "ui.menu_button_align"
+symbol = "toolbar::mei::widgets::MenuButtonView::align"
+role = "ui"
+required = false
+note = "fn align(self, u8) -> MenuButtonView; the Settings tabs pass 2."
+
+[[hook]]
+id = "ui.menu_button_force_highlight"
+symbol = "toolbar::mei::widgets::MenuButtonView::force_highlight"
+role = "ui"
+required = false
+note = "fn force_highlight(self, bool) -> MenuButtonView: the current Settings tab. Only the tab row calls it; the agent turns it off for the game's tabs while the Co-op tab is current."
+
+[[hook]]
+id = "ui.esc_state_set"
+symbol = "country_core::resources::gui::NextEscMenuState::set"
+role = "ui"
+required = false
+note = "Any change of the game's menu state (another tab, Back, closing): the agent makes the game's tab current again."
+
+[[hook]]
+id = "ui.hint_text"
+symbol = "toolbar::mei::widgets::tweaker::HintTracker::text"
+role = "ui"
+required = false
+note = "fn text(&mut HintTracker, 1, 0) -> MaybeHint, before every Settings row (sret first)."
+
+[[hook]]
+id = "ui.tweaker_width"
+symbol = "<toolbar::mei::widgets::tweaker::TweakerWidth as core::default::Default>::default"
+role = "ui"
+required = false
+note = "The default width of a Settings row (f32)."
+
+[[hook]]
+id = "ui.tweaker_bool"
+symbol = "<toolbar::mei::core::NodeContext as toolbar::mei::widgets::tweaker::MeiTweakerExt>::tweaker"
+calls = ["<toolbar::mei::widgets::tweaker::TweakableBool as toolbar::mei::widgets::tweaker::Tweakable>::format"]
+role = "ui"
+required = false
+note = "The Yes/No row: tweaker(&mut NodeContext, label: &str, &MaybeHint, width: f32, &mut bool) -> changed; draws 'label < Yes/No >' in the game's language. Of the many monomorphs, the only one calling TweakableBool::format."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"

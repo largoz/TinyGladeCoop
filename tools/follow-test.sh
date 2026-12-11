@@ -9,6 +9,11 @@
 # opens it (without restarting the game) and is live again; the next history change on t1 reaches t2. Last, t2
 # loads another glade itself and must leave the session (the host is told).
 #
+# TGCOOP_FOLLOW_MODE (the Co-op settings each copy gets before it starts):
+#   follow   (default) both on: t2 follows, as above;
+#   nofollow t2 has "Follow the host" off: it is told, stays in the shared glade, leaves;
+#   noshare  t1 has "Share my glades" off: the session ends there; t2 keeps its glade.
+#
 # Menu positions are window coordinates of a 1280x720 headless KWin (the game's own UI).
 # Prints PASS/FAIL per check and "RESULT: PASS" or "RESULT: FAIL" at the end.
 
@@ -78,6 +83,18 @@ EOF2
      --exit-with-session "$S/run-$tb.sh" > "$R/$tb/kwin.log" 2>&1 &)
 }
 
+MODE="${TGCOOP_FOLLOW_MODE:-follow}"
+settings() { # $1 testbed, $2 follow_host, $3 share_glades (next to the agent's log)
+  printf '{"follow_host": %s, "share_glades": %s}\n' "$2" "$3" > "$R/$1/coop-settings.json"
+}
+case "$MODE" in
+  follow) settings t1 true true; settings t2 true true ;;
+  nofollow) settings t1 true true; settings t2 false true ;;
+  noshare) settings t1 true false; settings t2 true true ;;
+  *) say "unknown TGCOOP_FOLLOW_MODE $MODE"; exit 2 ;;
+esac
+say "mode: $MODE"
+
 start t1 --host "$PORT" --name Host --env TGCOOP_INVITE_DRY_RUN=1
 wait_log t1 'apply self-test passed' 240 || say "t1 did not start"
 "$T" agent --testbed t1 click 640 416 >/dev/null # a "new session" notice, if any
@@ -103,6 +120,29 @@ load_other_glade t1 437
 wait_log t1 'session moves there' 60
 after=$(open_glade t1)
 check "the host's game opened another glade" "$([ -n "$after" ] && [ "$after" != "$before" ] && echo yes)" "yes"
+if [ "$MODE" != follow ]; then
+  if [ "$MODE" = nofollow ]; then
+    check "the host moved the session" "$(grep -c 'session moves there' "$R/t1/agent.log")" "1"
+    wait_log t2 'not following' 30
+    check "t2 did not follow (its setting)" "$(grep -c 'opened another glade: not following' "$R/t2/agent.log")" "1"
+    wait_log t1 'does not follow' 30
+    check "the host learned t2 stays" "$(grep -c 'a player does not follow' "$R/t1/agent.log")" "1"
+  else
+    wait_log t1 'session ended there' 60
+    check "the host ended the session (its setting)" "$(grep -c 'session ended there (Share my glades is off)' "$R/t1/agent.log")" "1"
+    wait_log t2 'host refused' 30
+    check "t2 was told the session ended" "$(grep -c 'does not share it' "$R/t2/agent.log")" "1"
+  fi
+  sleep 5
+  check "t2 stays in the shared glade" "$(open_glade t2)" "$first_copy"
+  check "t2 got no new copy" "$(grep -c 'opening it (no restart)' "$R/t2/agent.log")" "1"
+  check "no session ended by a divergence" "$(cat "$R/t1/agent.log" "$R/t2/agent.log" | grep -c 'stopped matching')" "0"
+  for tb in t1 t2; do "$T" stop --testbed "$tb" >/dev/null 2>&1; done
+  settings t1 true true; settings t2 true true
+  say "screenshots: $S"
+  [ "$FAILS" -eq 0 ] && say "RESULT: PASS" || say "RESULT: FAIL ($FAILS)"
+  exit 0
+fi
 check "the host moved the session" "$(grep -c 'session moves there' "$R/t1/agent.log")" "1"
 wait_log t2 'opened another glade: following' 30
 check "t2 was told to follow" "$(grep -c 'opened another glade: following' "$R/t2/agent.log")" "1"

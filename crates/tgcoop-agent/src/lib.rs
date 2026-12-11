@@ -30,6 +30,7 @@ pub mod net;
 pub mod pause;
 pub mod preview;
 pub mod replay_mode;
+pub mod settings_tab;
 pub mod steam;
 pub mod ui;
 pub mod walls;
@@ -133,6 +134,40 @@ unsafe fn install_invite_button(points: &Result<Vec<Point>, String>) -> Result<(
     Ok(())
 }
 
+unsafe fn install_settings_tab(points: &Result<Vec<Point>, String>) -> Result<(), String> {
+    let p = points.as_ref().map_err(Clone::clone)?;
+    let [tabs, content, highlight, esc_set, menu_button, max_width, align, on_click, node, used, hint_text, tweaker_width, tweaker_bool] =
+        p.as_slice()
+    else {
+        return Err("unexpected hook list".into());
+    };
+    settings_tab::set_fns(settings_tab::Fns {
+        menu_button: menu_button.addr,
+        max_width: max_width.addr,
+        align: align.addr,
+        on_click: on_click.addr,
+        node: node.addr,
+        used: used.addr,
+        hint_text: hint_text.addr,
+        tweaker_width: tweaker_width.addr,
+        tweaker_bool: tweaker_bool.addr,
+    });
+    // SAFETY: forwarded from the caller; each detour has its target's signature (module doc
+    // of settings_tab); esc_set gets an entry stub that keeps every argument register.
+    unsafe {
+        let hl = InlineHook::install(highlight.addr, settings_tab::highlight_detour_address(), Some(highlight.size))
+            .map_err(|e| format!("ui.menu_button_force_highlight: {e}"))?;
+        let es = InlineHook::install(esc_set.addr, settings_tab::esc_set_entry_address(), Some(esc_set.size))
+            .map_err(|e| format!("ui.esc_state_set: {e}"))?;
+        let ct = InlineHook::install(content.addr, settings_tab::content_detour_address(), Some(content.size))
+            .map_err(|e| format!("ui.settings_content: {e}"))?;
+        let tb = InlineHook::install(tabs.addr, settings_tab::tabs_detour_address(), Some(tabs.size))
+            .map_err(|e| format!("ui.settings_tabs: {e}"))?;
+        settings_tab::set_trampolines(tb.trampoline(), ct.trampoline(), hl.trampoline(), es.trampoline());
+    }
+    Ok(())
+}
+
 /// Resolves and installs every hook. Called once, before the game's `main`.
 pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let t0 = std::time::Instant::now();
@@ -212,6 +247,24 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         "ui.menu_button_on_click",
         "ui.menu_button_node",
         "ui.node_used",
+    ]
+    .iter()
+    .map(|id| point(&a, &hooks, id, bias).and_then(|p| verify(id, &p, module.clone()).map(|()| p)))
+    .collect();
+    let tab_points: Result<Vec<Point>, String> = [
+        "ui.settings_tabs",
+        "ui.settings_content",
+        "ui.menu_button_force_highlight",
+        "ui.esc_state_set",
+        "ui.menu_button",
+        "ui.menu_button_max_width",
+        "ui.menu_button_align",
+        "ui.menu_button_on_click",
+        "ui.menu_button_node",
+        "ui.node_used",
+        "ui.hint_text",
+        "ui.tweaker_width",
+        "ui.tweaker_bool",
     ]
     .iter()
     .map(|id| point(&a, &hooks, id, bias).and_then(|p| verify(id, &p, module.clone()).map(|()| p)))
@@ -349,6 +402,11 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
         "hooks installed: walls.new_wall, walls.new_wall_with_id (wall id counter at +{counter_offset:#x}), decorators.subtype, history.mode_manager, decorators.backup_system"
     ));
     // SAFETY: as above (before the game runs).
+    // SAFETY: as above (before the game runs).
+    match unsafe { install_settings_tab(&tab_points) } {
+        Ok(()) => log::line("hooks installed: the Co-op tab in the game's Settings"),
+        Err(e) => log::line(&format!("no Co-op tab in the Settings: {e}")),
+    }
     match unsafe { install_invite_button(&ui_points) } {
         Ok(()) => log::line("hook installed: ui.main_menu_buttons (the menu's Invite button)"),
         Err(e) => log::line(&format!("no Invite button in the menu: {e}")),

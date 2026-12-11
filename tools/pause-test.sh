@@ -108,8 +108,10 @@ t1_crashes=$(grep -ac 'Game process has crashed' "$R/t1/game.log")
 sleep 8
 check "the host's game quit without a crash" "$(grep -ac 'Game process has crashed' "$R/t1/game.log")" "$t1_crashes"
 check "the agent guarded Steam's shutdown" "$(grep -c 'SteamAPI_Shutdown is not guarded\|could not guard' "$R/t1/agent.log")" "0"
-wait_log t2 'disconnected from the host|left .*session' 30
-check "the player learned the host is gone" "$(grep -cE 'disconnected from the host' "$R/t2/agent.log")" "1"
+wait_log t2 'disconnected from the host|left .*session|the host closed the game' 30
+# Told by the quitting host (0.3.9), or seeing the connection drop (a host that crashed).
+check "the player learned the host is gone" "$(grep -cE 'disconnected from the host|the host closed the game' "$R/t2/agent.log" | awk '{print ($1 >= 1) ? "yes" : "no"}')" "yes"
+check "the quitting host told the player" "$(grep -c 'the host closed the game' "$R/t2/agent.log")" "1"
 
 for tb in t1 t2; do "$T" stop --testbed "$tb" >/dev/null 2>&1; done
 say "screenshots: $S"
