@@ -205,6 +205,24 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## A crash on Windows leaves its address in the agent's log (0.3.8)
+
+0.3.7 crashed three times at start on a player's Windows machine (2026-12-11, 22:04-22:06),
+then started fine twice; the game's crash reports (its DEBUG log) end 0.5-1.3 s after the
+first frame with no address, and the minidump is not kept. In those three runs the agent's
+log stops at "first App::update" with no "Steam ready" line, which every working run has in
+the same second. Cause not found.
+
+The Windows agent now registers a vectored exception handler first: for an access
+violation, illegal instruction, divide by zero, fast fail or heap corruption it writes the
+code, the faulting address as module+offset, the address read or written, and up to 16
+return addresses on the stack (within the thread's own stack limits) that fall in the game,
+the agent or steam_api, at most four times per run, and lets the exception go on unchanged.
+A first-chance exception the program handles itself is logged too. Checked under Wine
+(`tools/wine-crash-test.sh`: a stand-in exe loads the agent and writes to 0x10; the line
+names `tiny-glade.exe+0x1b50, writing 0x10`, and objdump puts that offset on the faulting
+store); the test fails with the handler not installed.
+
 ## Steam messages wait for room in Steam's send buffer (0.3.8)
 
 Steam keeps at most 512 KiB of unsent data per peer (`k_ESteamNetworkingConfig_SendBufferSize`,
