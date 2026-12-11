@@ -33,7 +33,7 @@ extern "C" fn detour(app: *mut u8) {
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
     if n == 0 {
         log::line("first App::update: the game's main loop is running");
-    } else if n % LOG_EVERY == 0 {
+    } else if n.is_multiple_of(LOG_EVERY) {
         log::line(&format!("{n} frames"));
     }
     // Between frames no system runs: a safe moment to bring Steam up once the game has.

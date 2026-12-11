@@ -124,6 +124,8 @@ fn lookup(name: &str) -> usize {
     }
 }
 
+// The target of each transmute is the Api field the value is stored in (inferred).
+#[allow(clippy::missing_transmute_annotations)]
 fn resolve() -> Option<Api> {
     macro_rules! f {
         ($name:literal) => {{
@@ -286,7 +288,7 @@ fn on_callback(id: i32, param: *const u8, size: i32) {
         return;
     }
     match id {
-        CB_RICH_PRESENCE_JOIN if size >= 8 + 1 => {
+        CB_RICH_PRESENCE_JOIN if size > 8 => {
             // { CSteamID m_steamIDFriend; char m_rgchConnect[256]; }
             // SAFETY: Steam's struct of `size` bytes; the string is NUL-terminated within it.
             let (friend, connect) = unsafe {

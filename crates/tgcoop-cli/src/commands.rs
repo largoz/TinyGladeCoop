@@ -92,6 +92,7 @@ pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Resul
 }
 
 /// `tgcoop agent [--testbed <name>] <action>` (without a testbed: the game `tgcoop play` runs)
+#[allow(clippy::too_many_arguments)] // one per option of the command line
 pub fn agent(
     root: Option<&Path>,
     name: Option<&str>,

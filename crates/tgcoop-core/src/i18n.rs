@@ -65,10 +65,10 @@ pub fn game_languages(game_dir: &Path) -> std::io::Result<Vec<String>> {
     let mut codes = Vec::new();
     for entry in std::fs::read_dir(game_dir.join("assets").join("lang"))? {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "yml") {
-            if let Some(stem) = path.file_stem() {
-                codes.push(stem.to_string_lossy().into_owned());
-            }
+        if path.extension().is_some_and(|e| e == "yml")
+            && let Some(stem) = path.file_stem()
+        {
+            codes.push(stem.to_string_lossy().into_owned());
         }
     }
     codes.sort();
@@ -77,7 +77,7 @@ pub fn game_languages(game_dir: &Path) -> std::io::Result<Vec<String>> {
 
 /// The game's languages the Invite button has no exact text for (it shows the same
 /// language's text from another region, or English).
-pub fn untranslated<'a>(languages: &'a [String]) -> Vec<&'a str> {
+pub fn untranslated(languages: &[String]) -> Vec<&str> {
     languages
         .iter()
         .filter(|code| !INVITE.iter().any(|(c, _)| c.eq_ignore_ascii_case(code)))

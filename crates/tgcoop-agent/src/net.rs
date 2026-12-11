@@ -539,7 +539,7 @@ fn finish_install() {
         None => return,
     };
     let Phase::Installing { files, mut info, .. } = std::mem::replace(&mut c.phase, Phase::Over) else { return };
-    let (key, link) = (c.host_key.clone(), c.host.clone());
+    let (key, link) = (c.host_key, c.host.clone());
     drop(st);
     let result = if crate::commander::available() {
         install_and_open(&root, &files, &mut info).map(|()| begin_client(key, link, info.host_name.clone(), Some(info)))
@@ -621,6 +621,7 @@ static DIVERGED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 /// - A player opens another glade: they leave the session (`Bye`); a new invite brings them
 ///   back.
 /// - The host's history stops matching the session: the session ends, the players are told.
+///
 /// Queued entries of the old session are dropped: they must never reach another glade
 /// (2026-12-10: the host loaded another glade, its steps from there reached the joiner and
 /// broke the joiner's copy).
