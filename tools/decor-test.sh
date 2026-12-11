@@ -38,7 +38,11 @@ base = 3000 + (int(time.time()) % 10000) * 4 + run
 wall, deco = base, base
 def conv(v, old):
     if isinstance(v, dict):
-        return {k: (wall if k in ("wall_index", "Wall") and x == old else conv(x, old)) for k, x in v.items()}
+        out = {k: (wall if k in ("wall_index", "Wall") and x == old else conv(x, old)) for k, x in v.items()}
+        # A premade shape's centre is a 2D (x, z) point: it moves with the walls (its roof sits there).
+        if isinstance(out.get("center"), list) and len(out["center"]) == 2:
+            out["center"] = [v["center"][0] + 6.0, v["center"][1] + 9.0]
+        return out
     if isinstance(v, list):
         if len(v) == 3 and all(isinstance(t, (int, float)) for t in v):
             return [v[0] + 6.0, v[1], v[2] + 9.0]
