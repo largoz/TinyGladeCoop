@@ -96,6 +96,55 @@ fn sdl() -> Result<Sdl, String> {
     }
 }
 
+/// The player holds Tab in the game's window (the player list), without Shift (Shift+Tab
+/// opens Steam's overlay). Synthetic test key events do not reach this state (see
+/// `overlay::forced`).
+pub fn tab_held() -> bool {
+    #[cfg(unix)]
+    {
+        const SDL_SCANCODE_TAB: usize = 43;
+        const SDL_SCANCODE_LSHIFT: usize = 225;
+        const SDL_SCANCODE_RSHIFT: usize = 229;
+        static F: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let f = *F.get_or_init(|| lookup("SDL_GetKeyboardState"));
+        if f == 0 {
+            return false;
+        }
+        // SAFETY: SDL2's `const Uint8 *SDL_GetKeyboardState(int *numkeys)`: SDL's own array of
+        // numkeys entries, indexed by scancode.
+        unsafe {
+            let f = std::mem::transmute::<usize, unsafe extern "C" fn(*mut i32) -> *const u8>(f);
+            let mut n = 0i32;
+            let keys = f(&mut n);
+            if keys.is_null() || (n as usize) <= SDL_SCANCODE_RSHIFT {
+                return false;
+            }
+            let down = |code: usize| *keys.add(code) != 0;
+            down(SDL_SCANCODE_TAB) && !down(SDL_SCANCODE_LSHIFT) && !down(SDL_SCANCODE_RSHIFT)
+        }
+    }
+    #[cfg(windows)]
+    {
+        const VK_TAB: i32 = 0x09;
+        const VK_SHIFT: i32 = 0x10;
+        unsafe extern "system" {
+            fn GetAsyncKeyState(key: i32) -> i16;
+            fn GetForegroundWindow() -> *mut c_void;
+            fn GetWindowThreadProcessId(window: *mut c_void, pid: *mut u32) -> u32;
+        }
+        // SAFETY: plain Win32 calls; only the game's own window counts.
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut pid = 0u32;
+            if window.is_null() || GetWindowThreadProcessId(window, &mut pid) == 0 || pid != std::process::id() {
+                return false;
+            }
+            let down = |key: i32| (GetAsyncKeyState(key) as u16) & 0x8000 != 0;
+            down(VK_TAB) && !down(VK_SHIFT)
+        }
+    }
+}
+
 /// The player holds the left mouse button now (dragging something, or a click in progress);
 /// None when the game's SDL is not found.
 pub fn left_button_held() -> Option<bool> {

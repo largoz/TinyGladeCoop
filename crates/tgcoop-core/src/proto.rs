@@ -32,6 +32,16 @@ pub struct Resume {
 /// A player in a session; the host is always 0.
 pub type PlayerId = u32;
 
+/// Someone in a session, as the host tells the players ([`Msg::Players`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub player: PlayerId,
+    pub name: String,
+    /// Still receiving the glade (no player number yet: `player` is 0).
+    #[serde(default)]
+    pub joining: bool,
+}
+
 /// Commands that are synchronized like steps (they change the shared history).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -137,6 +147,9 @@ pub enum Msg {
     Inviting,
     Ping,
     Pong,
+    /// Host → every player: who else is in the session (the host itself is not listed),
+    /// sent whenever that changes. An older player ignores it (an unknown message).
+    Players { members: Vec<Member> },
 }
 
 impl Msg {
@@ -202,6 +215,12 @@ mod tests {
             Msg::Bye,
             Msg::Inviting,
             Msg::Ping,
+            Msg::Players {
+                members: vec![
+                    Member { player: 1, name: "a".into(), joining: false },
+                    Member { player: 0, name: "b".into(), joining: true },
+                ],
+            },
         ];
         for m in msgs {
             let line = m.to_line();

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use tgcoop_core::proto::{self, Entry, HistoryAction, Msg, PlayerId, Resume};
+use tgcoop_core::proto::{self, Entry, HistoryAction, Member, Msg, PlayerId, Resume};
 use tgcoop_core::session::{self, Effect};
 
 use crate::apply::{self, HistoryView};
@@ -104,6 +104,8 @@ struct HostState {
     next_player: PlayerId,
     /// Players waiting for a copy of the glade.
     waiting: Vec<(Key, Link, String)>,
+    /// The members the players were last told about (`Msg::Players`).
+    told: Vec<Member>,
 }
 
 enum Phase {
@@ -125,6 +127,8 @@ struct ClientState {
     host: Link,
     host_name: String,
     phase: Phase,
+    /// Who else is in the session, as the host last said (empty from an older host).
+    members: Vec<Member>,
 }
 
 enum State {
@@ -181,6 +185,7 @@ pub(crate) fn start(binary_build: String) {
 pub(crate) fn on_frame(steam_slot: Option<usize>) {
     finish_install();
     watch_session_glade();
+    tell_members();
     if STEAM_STARTED.load(Ordering::Relaxed) {
         return;
     }
@@ -270,7 +275,7 @@ fn begin_client(key: Key, link: Link, host_name: String, resume: Option<ResumeIn
         resume: resume.map(|r| Resume { session: r.session, next_seq: r.next_seq }),
     };
     let mut st = NET.lock().unwrap();
-    *st = State::Client(ClientState { session: session::Client::new(), host_key: key, host: link.clone(), host_name, phase });
+    *st = State::Client(ClientState { session: session::Client::new(), host_key: key, host: link.clone(), host_name, phase, members: Vec::new() });
     link.send(&hello);
 }
 
@@ -395,6 +400,7 @@ fn on_message(key: Key, link: Link, msg: Msg) {
             players: HashMap::new(),
             next_player: 1,
             waiting: Vec::new(),
+            told: Vec::new(),
         });
         log::line("hosting: a player wants to join this game");
     }
@@ -462,7 +468,7 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
         }
         (Some(id), Msg::Bye) => {
             if let Some(p) = h.players.remove(&id) {
-                log::line(&format!("player {id} ({}) left the session (opened another glade)", p.name));
+                log::line(&format!("player {id} ({}) left the session (another glade, or the game closed)", p.name));
             }
             h.session.leave(id);
         }
@@ -498,8 +504,10 @@ fn client_message(c: &mut ClientState, msg: Msg) {
                 log::line(&format!("dropped {dropped} queued entries of the old session"));
             }
             c.session = session::Client::new();
+            c.members.clear();
             c.phase = Phase::Hello;
         }
+        Msg::Players { members } => c.members = members,
         Msg::Reject { reason } => {
             log::line(&format!("the host refused: {reason}"));
             c.phase = Phase::Over;
@@ -567,18 +575,49 @@ fn client_message(c: &mut ClientState, msg: Msg) {
 /// where glades live) before the platform's default folder is used.
 const INSTALL_WAIT: Duration = Duration::from_secs(60);
 
-/// Installs a received glade and restarts the game into it, once the game shows where
-/// its glades live (an open glade, or after a wait, Steam's user id).
+/// How long the game's open glade must have been open before the agent has the game open
+/// another (a received glade). A fresh game builds its first glade in its first frames; a
+/// load asked for then panicked the game, twice of two (2026-12-12, test copies with a new
+/// profile: `collision/world.rs:2500` in the stairs system, the game's frame 18).
+const SETTLE_FRAMES: u64 = 180;
+const SETTLE_TIME: Duration = Duration::from_secs(3);
+/// The open glade, the agent's frame count and the time when it was first seen open.
+static OPEN_SINCE: Mutex<Option<(String, u64, Instant)>> = Mutex::new(None);
+
+/// The game's open glade once it has been open a while (`SETTLE_FRAMES` and `SETTLE_TIME`).
+/// Called every frame, so a glade open long before a join counts from when it opened.
+fn settled_open_glade() -> Option<glade::OpenGlade> {
+    let open = glade::open_glade();
+    let mut since = OPEN_SINCE.lock().unwrap();
+    let Some(g) = open else {
+        *since = None;
+        return None;
+    };
+    let now = crate::frame::frames();
+    match &*since {
+        Some((id, at, t)) if *id == g.id => (now.saturating_sub(*at) >= SETTLE_FRAMES && t.elapsed() >= SETTLE_TIME).then_some(g),
+        _ => {
+            *since = Some((g.id.clone(), now, Instant::now()));
+            None
+        }
+    }
+}
+
+/// Installs a received glade and has the game open it, once the game shows where its glades
+/// live (an open glade that has settled, or after a wait, Steam's user id).
 fn finish_install() {
+    let settled = settled_open_glade();
     let mut st = NET.lock().unwrap();
     let State::Client(c) = &mut *st else { return };
     let Phase::Installing { since, .. } = &c.phase else { return };
-    let root = match glade::open_glade() {
+    let root = match settled {
         Some(g) => g.root,
-        None if since.elapsed() > INSTALL_WAIT && steam::my_id() != 0 => match glade::default_root(steam::my_id()) {
-            Some(r) => r,
-            None => return,
-        },
+        None if glade::open_glade().is_none() && since.elapsed() > INSTALL_WAIT && steam::my_id() != 0 => {
+            match glade::default_root(steam::my_id()) {
+                Some(r) => r,
+                None => return,
+            }
+        }
         None => return,
     };
     let Phase::Installing { files, mut info, .. } = std::mem::replace(&mut c.phase, Phase::Over) else { return };
@@ -759,6 +798,7 @@ fn watch_session_glade() {
                     players: HashMap::new(),
                     next_player: 1,
                     waiting,
+                    told: Vec::new(),
                 };
             }
         }
@@ -994,6 +1034,81 @@ pub(crate) fn local_action(action: HistoryAction) {
 
 pub fn diverged() -> bool {
     DIVERGED.load(Ordering::Relaxed)
+}
+
+/// Who is in the session, as this game knows it: (name, role), the host first. A player
+/// knows the host and itself; the host knows everyone.
+/// Who is in the host's session besides the host: the players by number, then those
+/// still receiving the glade.
+fn members(h: &HostState) -> Vec<Member> {
+    let mut out: Vec<Member> =
+        h.players.iter().map(|(id, p)| Member { player: *id, name: p.name.clone(), joining: false }).collect();
+    out.sort_by_key(|m| m.player);
+    out.extend(h.waiting.iter().map(|(_, _, name)| Member { player: 0, name: name.clone(), joining: true }));
+    out
+}
+
+/// Every frame: a host tells its players who is in the session when that changed.
+fn tell_members() {
+    let mut st = NET.lock().unwrap();
+    let State::Host(h) = &mut *st else { return };
+    let now = members(h);
+    if now == h.told {
+        return;
+    }
+    let msg = Msg::Players { members: now.clone() };
+    for p in h.players.values() {
+        p.link.send(&msg);
+    }
+    h.told = now;
+}
+
+/// Who is in the session, for the player list: the host first. Empty outside a session.
+pub fn roster() -> Vec<(String, Role)> {
+    match &*NET.lock().unwrap() {
+        State::Host(h) if !h.players.is_empty() || !h.waiting.is_empty() => {
+            let mut out = vec![(my_name(), Role::YouHost)];
+            out.extend(members(h).into_iter().map(|m| (m.name, if m.joining { Role::Joining } else { Role::Player })));
+            out
+        }
+        State::Client(c) if !matches!(c.phase, Phase::Over) => {
+            let mut out = vec![(c.host_name.clone(), Role::Host)];
+            let me = match c.phase {
+                Phase::Live { .. } => c.session.player(),
+                _ => None,
+            };
+            let Some(me) = me else {
+                out.push((my_name(), Role::YouJoining));
+                return out;
+            };
+            let mut listed = false;
+            for m in &c.members {
+                if !m.joining && m.player == me {
+                    out.push((my_name(), Role::You));
+                    listed = true;
+                } else {
+                    out.push((m.name.clone(), if m.joining { Role::Joining } else { Role::Player }));
+                }
+            }
+            if !listed {
+                // Not told yet (or an older host): after the players numbered before me.
+                let at = 1 + c.members.iter().filter(|m| !m.joining && m.player < me).count();
+                out.insert(at, (my_name(), Role::You));
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Host,
+    YouHost,
+    You,
+    YouJoining,
+    Player,
+    Joining,
 }
 
 pub fn status() -> serde_json::Value {

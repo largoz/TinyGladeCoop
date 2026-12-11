@@ -380,6 +380,7 @@ fn status() -> Value {
         "preview": crate::preview::status(),
         "replay_mode": crate::replay_mode::status(),
         "settings_tab": crate::settings_tab::status(),
+        "player_list": crate::overlay::status(),
         "steam_send": crate::steam::send_status(),
         "backup": crate::backup::status(),
         "invite_button": crate::ui::status(),

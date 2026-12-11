@@ -56,6 +56,22 @@ pub const COOP_ROWS: &[(&str, &[(&str, &str)])] = &[
     ("share_glades", &[("en-US", "Share my glades"), ("uk-UA", "Ділитися моїми галявинами"), ("ru-RU", "Делиться моими полянами")]),
 ];
 
+/// Words of the player list (Tab): (key, [(locale, text)]); English where missing.
+pub const PLAYER_LIST: &[(&str, &[(&str, &str)])] = &[
+    ("title", &[("en-US", "Players"), ("uk-UA", "Гравці"), ("ru-RU", "Игроки")]),
+    ("host", &[("en-US", "host"), ("uk-UA", "хост"), ("ru-RU", "хост")]),
+    ("you", &[("en-US", "you"), ("uk-UA", "ти"), ("ru-RU", "ты")]),
+    ("you_host", &[("en-US", "you, host"), ("uk-UA", "ти, хост"), ("ru-RU", "ты, хост")]),
+    ("joining", &[("en-US", "joining…"), ("uk-UA", "заходить…"), ("ru-RU", "заходит…")]),
+    ("none", &[("en-US", "Not in a co-op session"), ("uk-UA", "Ти не в кооп-сесії"), ("ru-RU", "Ты не в кооп-сессии")]),
+];
+
+/// A word of the player list for a locale.
+pub fn player_list_word(key: &str, locale: &str) -> &'static str {
+    let Some((_, table)) = PLAYER_LIST.iter().find(|(k, _)| *k == key) else { return "" };
+    lookup(table, locale).or_else(|| lookup(table, FALLBACK)).unwrap_or("")
+}
+
 /// The mod's tab name for a locale (same fallback as the Invite button).
 pub fn coop_tab_label(locale: &str) -> &'static str {
     lookup(COOP_TAB, locale).unwrap_or("Co-op")

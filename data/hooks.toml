@@ -200,6 +200,50 @@ required = false
 note = "The Yes/No row: tweaker(&mut NodeContext, label: &str, &MaybeHint, width: f32, &mut bool) -> changed; draws 'label < Yes/No >' in the game's language. Of the many monomorphs, the only one calling TweakableBool::format."
 
 [[hook]]
+id = "ui.hint_always_on"
+symbol = "system_onboarding::hint_always_on::hint_draw_always_on"
+role = "ui"
+required = false
+note = "The system that draws the game's grey hint plate, called every frame (it returns early when hints are off, in menus or photomode); first argument ResMut<MeiContext>. The agent draws its player list (Tab held) at its entry, while the system holds the MeiContext."
+
+[[hook]]
+id = "ui.new_at_pos"
+symbol = "toolbar::mei::core::MeiContext::new_at_pos"
+called_from = "toolbar::menu::load::ui"
+role = "ui"
+required = false
+note = "fn new_at_pos(&mut MeiContext, id: &str, x, y, w, h: f32, extra: &[u8; 12], flag) -> NodeContext (sret first): a root node at a position in UI units (window height = 1000). The copy the load screen calls (a &str id)."
+
+[[hook]]
+id = "ui.ignore_input"
+symbol = "toolbar::mei::core::NodeContext::ignore_input"
+role = "ui"
+required = false
+note = "fn ignore_input(&NodeContext) -> NodeContext: the node lets clicks through (the hint plate does it)."
+
+[[hook]]
+id = "ui.template"
+symbol = "<toolbar::mei::core::NodeContext as toolbar::mei::config::MeiTemplateExt>::template"
+role = "ui"
+required = false
+note = "fn template(&mut NodeContext, name: &str) -> TemplateView (sret first): instantiates assets/ui/<name>.ron."
+
+[[hook]]
+id = "ui.template_slot"
+symbol = "toolbar::mei::config::TemplateView::slot"
+called_from = "tiny_glade::gui::settings::do_gui_escape_menu_settings"
+role = "ui"
+required = false
+note = "fn slot(&TemplateView, name: &str) -> NodeContext (sret first): the node of a template's slot."
+
+[[hook]]
+id = "ui.label"
+symbol = "<toolbar::mei::core::NodeContext as toolbar::mei::widgets::MeiExt>::label"
+role = "ui"
+required = false
+note = "fn label(&mut NodeContext, text: &str) -> LabelView (sret first)."
+
+[[hook]]
 id = "history.finish_recording"
 symbol = "country_core::systems::history::history_recording::history_finish_recording"
 role = "capture"

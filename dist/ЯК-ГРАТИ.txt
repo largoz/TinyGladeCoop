@@ -34,6 +34,9 @@
 - Або так: Shift+Tab у грі -> друзі -> правою кнопкою на друга -> «Запросити в гру».
   Чи в списку друзів Steam поза грою: правою кнопкою на друга -> «Запросити в гру».
 
+ХТО В СЕСІЇ
+- Затисни Tab: зліва зверху з'явиться список гравців (хост, гості, ти).
+
 НАЛАШТУВАННЯ КООПУ
 - Esc -> шестерня -> вкладка «КООП» (остання в рядку).
 - «Іти за хостом»: коли хост відкриває іншу галявину, ти йдеш з ним (спільна галявина
@@ -59,4 +62,4 @@ TinyGladeCoop — play Tiny Glade together (test version). Unofficial fan mod.
 the game from Steam). 3. Accept your friend's Steam invite. The game restarts into their
 glade by itself. Undo/redo are shared. To invite a friend: press Esc, then the Invite
 button under Load in the game's menu. Settings: Esc -> gear -> CO-OP tab ("Follow the
-host", "Share my glades"). Logs: %LOCALAPPDATA%\tgcoop\play
+host", "Share my glades"). Hold Tab to see who is in the session. Logs: %LOCALAPPDATA%\tgcoop\play

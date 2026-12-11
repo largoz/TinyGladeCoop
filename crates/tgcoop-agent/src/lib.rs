@@ -27,6 +27,7 @@ pub mod history;
 pub mod input;
 pub mod log;
 pub mod net;
+pub mod overlay;
 pub mod pause;
 pub mod preview;
 pub mod replay_mode;
@@ -225,6 +226,11 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
     let transient_id = point(&a, &hooks, "decorators.transient_id", bias).and_then(|p| verify("decorators.transient_id", &p, module.clone()).map(|()| p));
     let storage_restore = point(&a, &hooks, "decorators.storage_restore", bias).and_then(|p| verify("decorators.storage_restore", &p, module.clone()).map(|()| p));
     let dispatcher = point(&a, &hooks, "decorators.dispatcher", bias).and_then(|p| verify("decorators.dispatcher", &p, module.clone()).map(|()| p));
+    let overlay_points: Result<Vec<Point>, String> =
+        ["ui.hint_always_on", "ui.new_at_pos", "ui.ignore_input", "ui.template", "ui.template_slot", "ui.label"]
+            .iter()
+            .map(|id| point(&a, &hooks, id, bias).and_then(|p| verify(id, &p, module.clone()).map(|()| p)))
+            .collect();
     let commander_update = point(&a, &hooks, "commander.update", bias).and_then(|p| verify("commander.update", &p, module.clone()).map(|()| p));
     // The wall id counter's offset, from new_wall's own code.
     let counter_offset = {
@@ -382,6 +388,27 @@ pub(crate) fn start(exe: &Path, load: Load) -> Result<(), String> {
             }
         }
         let _ = (&storage_restore, &dispatcher);
+        match &overlay_points {
+            Ok(p) => match p.as_slice() {
+                [system, new_at_pos, ignore_input, template, slot, label] => {
+                    match InlineHook::install(system.addr, overlay::entry_address(), Some(system.size)) {
+                        Ok(h) => overlay::set_fns(
+                            overlay::Fns {
+                                new_at_pos: new_at_pos.addr,
+                                ignore_input: ignore_input.addr,
+                                template: template.addr,
+                                slot: slot.addr,
+                                label: label.addr,
+                            },
+                            h.trampoline(),
+                        ),
+                        Err(e) => log::line(&format!("ui.hint_always_on not hooked: {e}")),
+                    }
+                }
+                _ => log::line("player list: unexpected hook list"),
+            },
+            Err(e) => log::line(&format!("no player list (Tab): {e}")),
+        }
         match &commander_update {
             Ok(p) => match InlineHook::install(p.addr, commander::entry_address(), Some(p.size)) {
                 Ok(h) => commander::set_trampoline(h.trampoline()),

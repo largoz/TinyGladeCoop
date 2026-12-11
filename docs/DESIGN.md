@@ -205,6 +205,57 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## A new game settles before the host's glade opens (0.3.11)
+
+A player whose game had never run before (a new profile) and who joined at once crashed the
+game: test copies with a new profile, 2 of 2 (2026-12-12), `PANIC ... collision/world.rs:2500:50:
+Option::unwrap() on a None value` in the stairs system (`calculate_distortion_from_structural_graph`
+→ `iter_shape_overlaps`), the game's frame 18. The agent had asked the game to open the host's
+glade (`LoadSession`) as soon as the game showed an open glade: its first frame, while a new
+profile's first glade was still being built (its pre-placed trees enter the history at frame 2).
+A copy with a profile did the same at its first frame without a crash.
+
+Now the received glade waits until the game's open glade has been open 180 of the agent's frames
+and 3 s (`net::settled_open_glade`, counted from when that glade opened, so a game that has run a
+while loses nothing). Checked: new-profile copies joined at the game's frame ~181 without a crash.
+Why loading that early breaks the game's collision world is not known.
+
+## The player list on Tab (0.3.11)
+
+While the player holds Tab, a plate lists who is in the session: "Players · N", then the
+host and each player by name, the local player marked "(you)", a player still receiving the
+glade "(joining)"; outside a session one line says so. Words in all three of the mod's UI
+languages (`tgcoop_core::i18n::PLAYER_LIST`: en, uk, ru; others English).
+
+It is drawn in the frame of the game's always-on hint system (`hint_draw_always_on`, optional
+`ui.hint_always_on`), whose first argument is `ResMut<MeiContext>`: the agent's entry stub marks
+it changed and adds a root node with the game's own calls, `MeiContext::new_at_pos` (UI units,
+window height 1000, x the left edge; size from the content), `ignore_input`, the game's hint
+plate template `other/hints/always_on/hint` (grey `0x505050a0`, rounded), its slot `rows`, and
+a `label` per line. So the plate looks like the game's hints and does not take clicks. It sits on
+the left, above the game's hints (x 25, y 140). On Windows the extra-data pointer of
+`new_at_pos` comes between (x, y) and (w, h) (read from the Windows code).
+
+Tab is read from the keyboard state, not from events: SDL's `SDL_GetKeyboardState` on Linux;
+`GetAsyncKeyState(VK_TAB)` on Windows, only while the game's window is the foreground window.
+Not with Shift (Shift+Tab opens Steam's overlay). The game itself uses Tab only with its hidden
+developer hotkeys on (`internal_hotkeys`: a "HAAAAX" window on the left, per the game's modding
+guide); there the two would show together.
+
+Who is in the session: the host knows; it tells its players (`Msg::Players`: number, name,
+joining) whenever that changes, checked every frame. A player lists the host, then the others
+as told, itself by its player number. An older host never tells, and a player then lists the
+host and itself; an older player ignores the message (unknown). Names are Steam's, anyone's
+choice: the list drops control characters and invisible formatting (bidi overrides,
+zero-width), joins runs of spaces and cuts a name at 24 characters.
+
+Checked on test copies (2026-12-12): host and a player in a session (English and Ukrainian), then
+a third player (a test client speaking the protocol over TCP): the host lists three, the player
+lists the host, itself "(you)" and the third; when the third leaves, both list two. A name with
+combining marks (the owner's Steam name) renders and fits. Not yet checked with a real Tab
+press (synthetic key events do not reach the keyboard state: tests force the list on with
+`TGCOOP_TEST_PLAYER_LIST=1`) nor on Windows.
+
 ## The Co-op tab in the game's Settings (0.3.9)
 
 The Settings screen (`do_gui_escape_menu_settings`) fills its template's slots with closures
