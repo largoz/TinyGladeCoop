@@ -27,9 +27,10 @@ mkdir -p "$STAGE"
 for f in tgcoop.exe tgcoop_agent.dll; do
   x86_64-w64-mingw32-strip --strip-debug -o "$STAGE/$f" "$BIN/$f"
 done
-# Notepad reads UTF-8 with a byte order mark reliably; Windows line ends.
-for f in "$REPO"/dist/*.txt; do
-  { printf '\xef\xbb\xbf'; sed 's/$/\r/' "$f"; } > "$STAGE/$(basename "$f")"
+# Notepad reads UTF-8 with a byte order mark reliably; Windows line ends. The licence goes
+# with the programs (GPL).
+for f in "$REPO"/dist/*.txt "$REPO/LICENSE"; do
+  { printf '\xef\xbb\xbf'; sed 's/$/\r/' "$f"; } > "$STAGE/$(basename "$f" .txt).txt"
 done
 leaks=$(strings -n 6 "$STAGE"/*.exe "$STAGE"/*.dll | grep -cE "$HOME|/run/media/" || true)
 if [ "$leaks" != 0 ]; then echo "refusing: $leaks strings name this machine's paths" >&2; exit 1; fi
