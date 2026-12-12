@@ -86,6 +86,9 @@ pub fn launch(root: Option<&Path>, name: &str, opts: LaunchOptions<'_>) -> Resul
     for m in &l.mods {
         let _ = writeln!(text, "  mod      {}", m.display());
     }
+    if l.coop_off.is_some() {
+        let _ = writeln!(text, "  co-op    off: a game build the mod does not know (see the message above)");
+    }
     let _ = writeln!(text, "  log      {}", l.log.display());
     let _ = writeln!(text, "  capture  {}", l.capture.display());
     if let Some(code) = l.exit_code {

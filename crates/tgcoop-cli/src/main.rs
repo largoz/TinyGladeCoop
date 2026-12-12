@@ -4,6 +4,7 @@
 //! [`output`]). Exit codes: 0 success, 1 error, 2 the command ran and its check failed.
 
 mod agent;
+mod build_guard;
 mod commands;
 #[cfg(windows)]
 mod inject_windows;

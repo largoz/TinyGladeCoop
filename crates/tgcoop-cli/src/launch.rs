@@ -27,6 +27,8 @@ pub struct Launched {
     pub agent: Option<PathBuf>,
     /// Code mods loaded with the agent (the `mods` folder next to it).
     pub mods: Vec<PathBuf>,
+    /// Why the game started without the mod (a game build it does not know).
+    pub coop_off: Option<String>,
     pub log: PathBuf,
     pub capture: PathBuf,
     pub exit_code: Option<i32>,
@@ -183,7 +185,19 @@ fn spawn(
     {
         return Err(CliError::new("running", format!("a game started from here is already running (pid {pid})")));
     }
-    let agent = if opts.no_agent {
+    // A game build the mod does not know: the game starts on its own (build_guard).
+    let coop_off = if opts.no_agent {
+        None
+    } else {
+        match crate::build_guard::check(install) {
+            crate::build_guard::Verdict::Run => None,
+            crate::build_guard::Verdict::Refuse(why) => {
+                crate::build_guard::tell_player(&why);
+                Some(why)
+            }
+        }
+    };
+    let agent = if opts.no_agent || coop_off.is_some() {
         None
     } else {
         let a = opts
@@ -269,6 +283,7 @@ fn spawn(
         run_dir: run_dir.to_path_buf(),
         agent,
         mods,
+        coop_off,
         log,
         capture,
         exit_code,

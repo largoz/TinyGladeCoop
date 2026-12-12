@@ -205,6 +205,23 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## A game update the mod does not know: the game starts without it (0.3.13)
+
+Before, nothing checked the game's build at start. After a game update the agent either did
+not start (a required hook missing: the player saw only a line in the console) or, worse, found
+its functions by name on a build whose data layouts had moved, and could crash the game. Now
+`tgcoop` identifies the executable (SHA-256; `tgcoop_core::game::identify`, about 1 s for the
+Linux executable of 487 MB) and starts the agent and the code mods only on a build the catalog
+lists as `testing` or `supported` (`data/builds.toml`). On any other the game starts on its own,
+and the player is told in English and Ukrainian: a window on Windows (the game starts when it is
+closed), a desktop notification on Linux (`notify-send`), and the console. Testing a new build:
+`TGCOOP_ALLOW_UNKNOWN_BUILD=1`. Players of different builds still cannot play together (the
+handshake compares builds).
+
+Checked on a test copy: told the build is unknown (`TGCOOP_TEST_UNKNOWN_BUILD=1`), the game
+started without the agent (no log line, no LD_PRELOAD) and the message was on the console; the
+same copy without it loaded the agent as before. The Windows window is not yet seen on Windows.
+
 ## Code mods next to tgcoop (0.3.12)
 
 The owner's decision (2026-12-12): what is not co-op stays out of the co-op mod, and `tgcoop`
