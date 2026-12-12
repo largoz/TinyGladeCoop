@@ -10,7 +10,8 @@
 //! Windows the extra-data pointer sits between (x, y) and (w, h).
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tgcoop_core::i18n;
 
@@ -32,6 +33,7 @@ static SHOWN: AtomicU64 = AtomicU64::new(0);
 static LAST_FRAME: AtomicU64 = AtomicU64::new(0);
 
 const ROOT_ID: &str = "tgcoop_player_list";
+const NOTICE_ID: &str = "tgcoop_notice";
 const TEMPLATE: &str = "other/hints/always_on/hint";
 const ROWS: &str = "rows";
 /// Where the plate sits, in UI units (window height 1000; x is its left edge): on the left
@@ -136,12 +138,17 @@ fn shown_name(name: &str) -> String {
 /// `hint_draw_always_on`'s entry: `arg0` is `&ResMut<MeiContext>` (value @0, changed tick
 /// @0x10, this run @0x1c).
 pub(crate) extern "C" fn pre(res_mut: *const u8) {
-    if res_mut.is_null() || !(forced() || crate::input::tab_held()) {
+    if res_mut.is_null() {
+        return;
+    }
+    let notice = current_notice();
+    let list = forced() || crate::input::tab_held();
+    if notice.is_none() && !list {
         return;
     }
     let Some(f) = FNS.get() else { return };
     let _ = std::panic::catch_unwind(|| {
-        let lines = lines(&crate::ui::locale());
+        let (pos, extra, size) = placement();
         // SAFETY: the system's own ResMut<MeiContext>, held exclusively while it runs; the
         // calls are the game's (module doc) with their argument order on both builds.
         unsafe {
@@ -152,31 +159,87 @@ pub(crate) extern "C" fn pre(res_mut: *const u8) {
                 return;
             }
             *changed = this_run;
-            let new_at_pos: extern "C" fn(*mut Ctx, *mut u8, *const u8, usize, f32, f32, *const [u32; 3], f32, f32, bool) -> *mut Ctx =
-                std::mem::transmute(f.new_at_pos);
-            let ignore_input: extern "C" fn(*mut Ctx, *const Ctx) -> *mut Ctx = std::mem::transmute(f.ignore_input);
-            let template: extern "C" fn(*mut Big, *mut Ctx, *const u8, usize) -> *mut Big = std::mem::transmute(f.template);
-            let slot: extern "C" fn(*mut Ctx, *const Big, *const u8, usize) -> *mut Ctx = std::mem::transmute(f.slot);
-            let label: extern "C" fn(*mut Big, *mut Ctx, *const u8, usize) -> *mut Big = std::mem::transmute(f.label);
-            let (pos, extra, size) = placement();
-            let mut root: Ctx = [0; 3];
-            new_at_pos(&mut root, mei, ROOT_ID.as_ptr(), ROOT_ID.len(), pos.0, pos.1, &extra, size.0, size.1, false);
-            let mut quiet: Ctx = [0; 3];
-            ignore_input(&mut quiet, &root);
-            let mut view: Big = [0; 16];
-            template(&mut view, &mut quiet, TEMPLATE.as_ptr(), TEMPLATE.len());
-            let mut rows: Ctx = [0; 3];
-            slot(&mut rows, &view, ROWS.as_ptr(), ROWS.len());
-            for line in &lines {
-                let mut l: Big = [0; 16];
-                label(&mut l, &mut rows, line.as_ptr(), line.len());
+            let mut y = pos.1;
+            if let Some(lines) = &notice {
+                plate(f, mei, NOTICE_ID, (pos.0, y), extra, size, lines);
+                y += lines.len() as f32 * LINE_HEIGHT + PLATE_GAP;
+            }
+            if list {
+                plate(f, mei, ROOT_ID, (pos.0, y), extra, size, &lines(&crate::ui::locale()));
             }
         }
     });
-    LAST_FRAME.store(frame::frames(), Ordering::Relaxed);
-    if SHOWN.fetch_add(1, Ordering::Relaxed) == 0 {
-        log::line("the player list (Tab) is shown");
+    if list {
+        LAST_FRAME.store(frame::frames(), Ordering::Relaxed);
+        if SHOWN.fetch_add(1, Ordering::Relaxed) == 0 {
+            log::line("the player list (Tab) is shown");
+        }
     }
+}
+
+/// One grey plate of label lines, as the game's hint plate, at `pos` (UI units).
+///
+/// # Safety
+/// From `pre`, with the game's MeiContext it holds.
+unsafe fn plate(f: &Fns, mei: *mut u8, id: &str, pos: (f32, f32), extra: [u32; 3], size: (f32, f32), lines: &[String]) {
+    // SAFETY: the game's own UI calls, argument order checked on both builds (module doc).
+    unsafe {
+        let new_at_pos: extern "C" fn(*mut Ctx, *mut u8, *const u8, usize, f32, f32, *const [u32; 3], f32, f32, bool) -> *mut Ctx =
+            std::mem::transmute(f.new_at_pos);
+        let ignore_input: extern "C" fn(*mut Ctx, *const Ctx) -> *mut Ctx = std::mem::transmute(f.ignore_input);
+        let template: extern "C" fn(*mut Big, *mut Ctx, *const u8, usize) -> *mut Big = std::mem::transmute(f.template);
+        let slot: extern "C" fn(*mut Ctx, *const Big, *const u8, usize) -> *mut Ctx = std::mem::transmute(f.slot);
+        let label: extern "C" fn(*mut Big, *mut Ctx, *const u8, usize) -> *mut Big = std::mem::transmute(f.label);
+        let mut root: Ctx = [0; 3];
+        new_at_pos(&mut root, mei, id.as_ptr(), id.len(), pos.0, pos.1, &extra, size.0, size.1, false);
+        let mut quiet: Ctx = [0; 3];
+        ignore_input(&mut quiet, &root);
+        let mut view: Big = [0; 16];
+        template(&mut view, &mut quiet, TEMPLATE.as_ptr(), TEMPLATE.len());
+        let mut rows: Ctx = [0; 3];
+        slot(&mut rows, &view, ROWS.as_ptr(), ROWS.len());
+        for line in lines {
+            let mut l: Big = [0; 16];
+            label(&mut l, &mut rows, line.as_ptr(), line.len());
+        }
+    }
+}
+
+// ---- notices -----------------------------------------------------------------------------
+
+/// How long a notice stays.
+const NOTICE_TIME: Duration = Duration::from_secs(8);
+/// Most lines of notices shown at once (older ones go first).
+const NOTICE_LINES: usize = 6;
+/// A label line and the space between two plates, in UI units (measured on screenshots: a
+/// line is about 38 px of a 720 px window).
+const LINE_HEIGHT: f32 = 55.0;
+const PLATE_GAP: f32 = 30.0;
+
+static NOTICE: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
+
+/// Shows a notice (`tgcoop_core::i18n::NOTICES` key, a player's name) for a few seconds, in
+/// the game's language; one that comes while another shows is added below it.
+pub(crate) fn notify(key: &str, name: &str) {
+    let text = i18n::notice(key, &crate::ui::locale(), &shown_name(name));
+    if text.is_empty() {
+        return;
+    }
+    log::line(&format!("notice: {}", text.replace('\n', " ")));
+    let mut n = NOTICE.lock().unwrap();
+    let mut lines = match n.take() {
+        Some((lines, until)) if Instant::now() < until => lines,
+        _ => Vec::new(),
+    };
+    lines.extend(text.split('\n').map(str::to_owned));
+    let excess = lines.len().saturating_sub(NOTICE_LINES);
+    lines.drain(..excess);
+    *n = Some((lines, Instant::now() + NOTICE_TIME));
+}
+
+fn current_notice() -> Option<Vec<String>> {
+    let n = NOTICE.lock().ok()?;
+    n.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(lines, _)| lines.clone())
 }
 
 #[cfg(unix)]

@@ -106,6 +106,8 @@ struct HostState {
     waiting: Vec<(Key, Link, String)>,
     /// The members the players were last told about (`Msg::Players`).
     told: Vec<Member>,
+    /// When each player (or joiner) was last heard from (the heartbeat).
+    heard: HashMap<Key, Instant>,
 }
 
 enum Phase {
@@ -127,8 +129,10 @@ struct ClientState {
     host: Link,
     host_name: String,
     phase: Phase,
-    /// Who else is in the session, as the host last said (empty from an older host).
+    /// Who else is in the session, as the host last said.
     members: Vec<Member>,
+    /// When the host was last heard from (the heartbeat).
+    heard: Instant,
 }
 
 enum State {
@@ -149,6 +153,15 @@ static STEAM_STARTED: AtomicBool = AtomicBool::new(false);
 /// `binary_build` is the executable's own build id, used when Steam's is not known.
 pub(crate) fn start(binary_build: String) {
     let _ = BINARY_BUILD.set(binary_build);
+    std::thread::Builder::new()
+        .name("tgcoop-heartbeat".into())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(PING_EVERY);
+                heartbeat();
+            }
+        })
+        .ok();
     let resume: Option<ResumeInfo> = std::env::var(RESUME_ENV).ok().and_then(|s| match serde_json::from_str(&s) {
         Ok(r) => Some(r),
         Err(e) => {
@@ -275,7 +288,7 @@ fn begin_client(key: Key, link: Link, host_name: String, resume: Option<ResumeIn
         resume: resume.map(|r| Resume { session: r.session, next_seq: r.next_seq }),
     };
     let mut st = NET.lock().unwrap();
-    *st = State::Client(ClientState { session: session::Client::new(), host_key: key, host: link.clone(), host_name, phase, members: Vec::new() });
+    *st = State::Client(ClientState { session: session::Client::new(), host_key: key, host: link.clone(), host_name, phase, members: Vec::new(), heard: Instant::now() });
     link.send(&hello);
 }
 
@@ -401,12 +414,19 @@ fn on_message(key: Key, link: Link, msg: Msg) {
             next_player: 1,
             waiting: Vec::new(),
             told: Vec::new(),
+            heard: HashMap::new(),
         });
         log::line("hosting: a player wants to join this game");
     }
     match &mut *st {
-        State::Host(h) => host_message(h, key, link, msg),
-        State::Client(c) if c.host_key == key => client_message(c, msg),
+        State::Host(h) => {
+            h.heard.insert(key, Instant::now());
+            host_message(h, key, link, msg)
+        }
+        State::Client(c) if c.host_key == key => {
+            c.heard = Instant::now();
+            client_message(c, msg)
+        }
         _ => {}
     }
 }
@@ -447,6 +467,7 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
                                 link.send(m);
                             }
                             log::line(&format!("player {id} ({name}) is in the session ({backlog} entries to catch up)"));
+                            crate::overlay::notify("joined", &name);
                             h.players.insert(id, Player { key, link, name });
                         }
                         Err(reason) => {
@@ -469,10 +490,12 @@ fn host_message(h: &mut HostState, key: Key, link: Link, msg: Msg) {
         (Some(id), Msg::Bye) => {
             if let Some(p) = h.players.remove(&id) {
                 log::line(&format!("player {id} ({}) left the session (another glade, or the game closed)", p.name));
+                crate::overlay::notify("left", &p.name);
             }
             h.session.leave(id);
         }
-        (Some(_), Msg::Ping) => link.send(&Msg::Pong),
+        // The heartbeat: players and joiners alike.
+        (_, Msg::Ping) => link.send(&Msg::Pong),
         // A player who was to follow into the new glade does not (Follow the host: No).
         (None, Msg::Bye) => {
             let before = h.waiting.len();
@@ -507,9 +530,30 @@ fn client_message(c: &mut ClientState, msg: Msg) {
             c.members.clear();
             c.phase = Phase::Hello;
         }
-        Msg::Players { members } => c.members = members,
+        Msg::Pong => {}
+        Msg::Players { members } => {
+            // Others joining and leaving (not on the first word: those were already there).
+            if !c.members.is_empty() {
+                let me = c.session.player();
+                let live = |m: &&Member| !m.joining && Some(m.player) != me;
+                for m in members.iter().filter(live) {
+                    if !c.members.iter().filter(live).any(|o| o.player == m.player) {
+                        crate::overlay::notify("joined", &m.name);
+                    }
+                }
+                for o in c.members.iter().filter(live) {
+                    if !members.iter().filter(live).any(|m| m.player == o.player) {
+                        crate::overlay::notify("left", &o.name);
+                    }
+                }
+            }
+            c.members = members;
+        }
         Msg::Reject { reason } => {
             log::line(&format!("the host refused: {reason}"));
+            if matches!(c.phase, Phase::Live { .. } | Phase::Resuming { .. }) {
+                crate::overlay::notify("session_over", "");
+            }
             c.phase = Phase::Over;
             // Free again: friends can join this game, and a new invite works.
             steam::set_joinable(true);
@@ -799,6 +843,7 @@ fn watch_session_glade() {
                     next_player: 1,
                     waiting,
                     told: Vec::new(),
+                    heard: std::mem::take(&mut h.heard),
                 };
             }
         }
@@ -822,19 +867,78 @@ fn diverge(why: &str) {
     log::line(&format!("session DIVERGED: {why}; this game no longer follows the session"));
 }
 
+/// How often a player says it is there (`Ping`; the host answers `Pong`).
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// Silence after which the other side is taken as gone: a host whose game crashed or whose
+/// connection dropped says nothing (live, 2026-12-11: a player's game still showed the session
+/// "live" 20 minutes after the host had gone). Long enough for a large glade in Steam's
+/// send queue ahead of the answer (a 940 KB glade took 4 s).
+const SILENT_AFTER: Duration = Duration::from_secs(30);
+
+/// Every `PING_EVERY`: a player pings its host and leaves a host that has been silent for
+/// `SILENT_AFTER`; a host lets go of the players and joiners silent that long.
+fn heartbeat() {
+    let mut st = NET.lock().unwrap();
+    let mut host_lost = false;
+    match &mut *st {
+        State::Client(c) if !matches!(c.phase, Phase::Over) => {
+            if c.heard.elapsed() > SILENT_AFTER {
+                log::line(&format!(
+                    "{} is not answering (nothing for {} s): left the session; this glade is kept",
+                    c.host_name,
+                    SILENT_AFTER.as_secs()
+                ));
+                crate::overlay::notify("host_lost", &c.host_name);
+                c.phase = Phase::Over;
+                host_lost = true;
+            } else {
+                c.host.send(&Msg::Ping);
+            }
+        }
+        State::Host(h) => {
+            let silent = |heard: &HashMap<Key, Instant>, key: &Key| heard.get(key).is_none_or(|t| t.elapsed() > SILENT_AFTER);
+            let gone: Vec<PlayerId> = h.players.iter().filter(|(_, p)| silent(&h.heard, &p.key)).map(|(id, _)| *id).collect();
+            for id in gone {
+                if let Some(p) = h.players.remove(&id) {
+                    log::line(&format!("player {id} ({}) is not answering (nothing for {} s): left", p.name, SILENT_AFTER.as_secs()));
+                    crate::overlay::notify("player_lost", &p.name);
+                    h.heard.remove(&p.key);
+                }
+                h.session.leave(id);
+            }
+            let heard = &h.heard;
+            h.waiting.retain(|(key, _, name)| {
+                let keep = !silent(heard, key);
+                if !keep {
+                    log::line(&format!("{name} is not answering while joining: left"));
+                }
+                keep
+            });
+        }
+        _ => {}
+    }
+    drop(st);
+    if host_lost {
+        control::drop_remote_jobs();
+        steam::set_joinable(true);
+    }
+}
+
 fn on_disconnect(key: Key) {
     let mut st = NET.lock().unwrap();
     match &mut *st {
         State::Host(h) => {
             h.waiting.retain(|(k, _, _)| *k != key);
             if let Some(id) = h.players.iter().find(|(_, p)| p.key == key).map(|(id, _)| *id) {
-                let p = h.players.remove(&id);
-                log::line(&format!("player {id} ({}) left", p.map(|p| p.name).unwrap_or_default()));
+                let name = h.players.remove(&id).map(|p| p.name).unwrap_or_default();
+                log::line(&format!("player {id} ({name}) left"));
+                crate::overlay::notify("left", &name);
             }
         }
         State::Client(c) if c.host_key == key => {
             if !matches!(c.phase, Phase::Over) {
                 log::line("disconnected from the host");
+                crate::overlay::notify("host_lost", &c.host_name);
             }
             c.phase = Phase::Over;
         }

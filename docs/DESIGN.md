@@ -205,6 +205,37 @@ test copy: a remote wall with the counter's next id, then a local tower: 0.3.1 p
 the same assertion, 0.3.2 gives the tower the next free id and goes on. Trees need no help:
 `TreeStorage::insert` raises its own counter.
 
+## A host that goes silent; notices in the game (0.3.13)
+
+A host whose game crashed, froze or lost its connection said nothing, and its players stayed
+"live" (2026-12-11: a player's game still showed the session 20 minutes after the host had
+gone). Now there is a heartbeat (protocol 4): every 5 s a player sends `Ping`, and the host
+answers `Pong` (players and joiners alike). Any message counts as a sign of life. A player that
+has heard nothing from its host for 30 s leaves the session (the glade is kept, the game is free
+for a new invite); a host lets go of a player or joiner it has not heard from for 30 s. 30 s
+leaves room for a large glade in Steam's send queue ahead of the answer (a 940 KB glade took
+4 s). Peers of protocol 3 are refused at the handshake ("update TinyGladeCoop").
+
+What happens is shown in the game: a grey plate like the player list (`overlay::notify`, same
+hint-plate template, on the left; the Tab list moves below it while it shows), for 8 s, in the
+game's language (`tgcoop_core::i18n::NOTICES`, English, Ukrainian, Russian; present-tense verbs,
+as the past tense would need the player's gender): a player joins or leaves (the host sees it
+from its own session, a player from the host's `Msg::Players`), the connection to the host or a
+player is lost, the session is over (the host refused or closed the game).
+
+Checked on two test copies (TCP): the host's game frozen (`SIGSTOP`: its connection stays open
+and it says nothing, as a hung game or a dropped link), the player noticed after 29 s, left with
+its glade and showed "Lost the connection to Host. The glade stays yours."; the host, resumed,
+let the player go ("Зв'язок із Friend втрачено"); the host showed "Friend приєднується до сесії"
+on the join. Before, nothing noticed it (the live case above). Not yet seen over Steam.
+
+Next (the owner's design, 2026-12-12): with consent, in the open. A host that comes back (or
+opens another glade) is asked whether to invite the players it played with; each of them gets
+an offer to join. Steam allows it: `ISteamFriends::InviteUserToGame` sends a friend (or a member
+of a shared Steam group) an ordinary Steam invite, which they accept or not; a running game gets
+it as `GameRichPresenceJoinRequested_t`. Players who are not the host's friends can only get the
+mod's own offer over Steam networking, and only while their game runs.
+
 ## A game update the mod does not know: the game starts without it (0.3.13)
 
 Before, nothing checked the game's build at start. After a game update the agent either did

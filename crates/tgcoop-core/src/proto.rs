@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 /// Bumped on any incompatible change to [`Msg`].
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// Largest piece of a glade file in one [`Msg::GladePart`] (before base64): keeps every
 /// message well under Steam's 512 KiB limit for one reliable message.

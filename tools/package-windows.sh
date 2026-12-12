@@ -27,6 +27,13 @@ mkdir -p "$STAGE"
 for f in tgcoop.exe tgcoop_agent.dll; do
   x86_64-w64-mingw32-strip --strip-debug -o "$STAGE/$f" "$BIN/$f"
 done
+# Code signing (Authenticode): TGCOOP_SIGN names a command that signs the file it is given in
+# place (osslsigncode with a PKCS#12 file, or the certificate provider's tool); without it the
+# files stay unsigned.
+for f in "$STAGE"/*.exe "$STAGE"/*.dll "$STAGE"/mods/*.dll; do
+  [ -e "$f" ] || continue
+  if [ -n "${TGCOOP_SIGN:-}" ]; then "$TGCOOP_SIGN" "$f"; else echo "unsigned: $(basename "$f") (set TGCOOP_SIGN to sign)"; fi
+done
 # Notepad reads UTF-8 with a byte order mark reliably; Windows line ends. The licence goes
 # with the programs (GPL).
 for f in "$REPO"/dist/*.txt "$REPO/LICENSE"; do

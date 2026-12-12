@@ -66,6 +66,47 @@ pub const PLAYER_LIST: &[(&str, &[(&str, &str)])] = &[
     ("none", &[("en-US", "Not in a co-op session"), ("uk-UA", "Ти не в кооп-сесії"), ("ru-RU", "Ты не в кооп-сессии")]),
 ];
 
+/// Short notices the mod shows in the game (a plate on the left for a few seconds), by key;
+/// `{name}` is a player's name, `\n` breaks a line. English, Ukrainian, Russian (others get
+/// English). Present-tense verbs: the Ukrainian and Russian past tense would need the
+/// player's gender.
+pub const NOTICES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "host_lost",
+        &[
+            ("en-US", "Lost the connection to {name}.\nThe glade stays yours."),
+            ("uk-UA", "Зв'язок із {name} втрачено.\nГалявина лишається в тебе."),
+            ("ru-RU", "Связь с {name} потеряна.\nПоляна остаётся у тебя."),
+        ],
+    ),
+    (
+        "session_over",
+        &[
+            ("en-US", "The co-op session is over.\nThe glade stays yours."),
+            ("uk-UA", "Кооп-сесію завершено.\nГалявина лишається в тебе."),
+            ("ru-RU", "Кооп-сессия завершена.\nПоляна остаётся у тебя."),
+        ],
+    ),
+    (
+        "joined",
+        &[("en-US", "{name} joins the session"), ("uk-UA", "{name} приєднується до сесії"), ("ru-RU", "{name} присоединяется к сессии")],
+    ),
+    (
+        "left",
+        &[("en-US", "{name} leaves the session"), ("uk-UA", "{name} виходить із сесії"), ("ru-RU", "{name} выходит из сессии")],
+    ),
+    (
+        "player_lost",
+        &[("en-US", "Lost the connection to {name}"), ("uk-UA", "Зв'язок із {name} втрачено"), ("ru-RU", "Связь с {name} потеряна")],
+    ),
+];
+
+/// A notice for a locale with the player's name put in (English when the language has none).
+pub fn notice(key: &str, locale: &str, name: &str) -> String {
+    let Some((_, table)) = NOTICES.iter().find(|(k, _)| *k == key) else { return String::new() };
+    lookup(table, locale).or_else(|| lookup(table, FALLBACK)).unwrap_or("").replace("{name}", name)
+}
+
 /// A word of the player list for a locale.
 pub fn player_list_word(key: &str, locale: &str) -> &'static str {
     let Some((_, table)) = PLAYER_LIST.iter().find(|(k, _)| *k == key) else { return "" };
@@ -142,6 +183,16 @@ pub fn untranslated(languages: &[String]) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_notice_has_english_and_takes_the_name() {
+        for (key, table) in NOTICES {
+            assert!(table.iter().any(|(c, _)| *c == FALLBACK), "{key}");
+        }
+        assert_eq!(notice("joined", "uk-UA", "Оля"), "Оля приєднується до сесії");
+        assert_eq!(notice("left", "de-DE", "A"), "A leaves the session", "English for other languages");
+        assert_eq!(notice("nope", "en-US", "A"), "");
+    }
 
     #[test]
     fn the_coop_tab_and_rows_have_a_text_in_every_language() {
