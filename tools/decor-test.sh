@@ -16,7 +16,7 @@
 
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-T="$REPO/target/release/tgcoop"
+T="${TGCOOP_BIN:-$REPO/target/release/tgcoop}"  # TGCOOP_BIN: test a packaged tgcoop (its agent beside it)
 : "${TGCOOP_TESTBED_ROOT:?set TGCOOP_TESTBED_ROOT to a folder for test copies}"
 R="$TGCOOP_TESTBED_ROOT"
 RUNS="${1:-1}"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Windows release for players and packs it:
 #   tools/package-windows.sh   ->  target/package/TinyGladeCoop-<version>-windows.zip
-# The zip holds tgcoop.exe, tgcoop_agent.dll and the player instructions (dist/).
+# The zip holds tgcoop.exe, tgcoop_agent.dll, the instructions (README), the changes and the licence.
 # Built apart from the development build (own target folder) with this machine's paths
 # remapped and debug information stripped: the files say nothing about where they were made.
 set -euo pipefail
@@ -36,8 +36,8 @@ for f in "$STAGE"/*.exe "$STAGE"/*.dll "$STAGE"/mods/*.dll; do
 done
 # Notepad reads UTF-8 with a byte order mark reliably; Windows line ends. The licence goes
 # with the programs (GPL).
-for f in "$REPO"/dist/*.txt "$REPO/LICENSE"; do
-  { printf '\xef\xbb\xbf'; sed 's/$/\r/' "$f"; } > "$STAGE/$(basename "$f" .txt).txt"
+for f in README.md CHANGELOG.md LICENSE; do
+  { printf '\xef\xbb\xbf'; sed 's/$/\r/' "$REPO/$f"; } > "$STAGE/${f%.md}.txt"
 done
 leaks=$(strings -n 6 "$STAGE"/*.exe "$STAGE"/*.dll | grep -cE "$HOME|/run/media/" || true)
 if [ "$leaks" != 0 ]; then echo "refusing: $leaks strings name this machine's paths" >&2; exit 1; fi
