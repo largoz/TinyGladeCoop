@@ -113,11 +113,20 @@ also shows what happened.
 
 ## Known issues
 
+The open ones are tracked in [Issues](https://github.com/largoz/TinyGladeCoop/issues).
+
+- **Two players can't edit the same object together yet**
+  ([#1](https://github.com/largoz/TinyGladeCoop/issues/1)). If two players change something
+  at the same moment, only one change is kept and the other player's change is undone. And
+  while another player's change arrives, the game puts your tool away for a moment (it waits
+  up to about 5 seconds if you are holding the mouse button), so you can't shape or drag the
+  same thing together. We are working on it; for now, take turns on an object, or build in
+  different places.
 - Undo is shared by everyone (one undo per player is planned).
 - Weather, time of day, fog, rain and snow are not shared.
 - After joining, water from the glade you had open before may still show in the shared
-  glade, on your screen only, until someone edits water there or you restart the game. A
-  fix is in progress.
+  glade, on your screen only, until someone edits water there or you restart the game. We
+  are working on a fix ([#2](https://github.com/largoz/TinyGladeCoop/issues/2)).
 - If the players' mod versions differ, joining is refused and the reason appears only in the
   black window.
 - The Windows files are not signed.
